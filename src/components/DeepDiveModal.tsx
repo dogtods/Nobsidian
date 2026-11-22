@@ -147,7 +147,7 @@ export default function DeepDiveModal({
   const [decision, setDecision] = useState<DeepDiveDecision>(() => {
     const past = getStoredDecisions(note.id);
     if (past.length > 0) {
-      return past[0];
+      return { selectionContext: "", ...past[0] };
     }
     const ymd = getNoteYMD(note) || (note.dateStr ? note.dateStr.slice(0, 10) : new Date(note.createdAt).toLocaleDateString("ja-JP"));
     return {
@@ -160,6 +160,7 @@ export default function DeepDiveModal({
       existingSummary: note.summary || "",
       keywords: note.keywords || "",
       marketTrendSummary: note.timeline || "",
+      selectionContext: "",
       coreClaim: "",
       articleType: "新技術",
       currentStage: "実証実験",
@@ -216,7 +217,7 @@ export default function DeepDiveModal({
   useEffect(() => {
     const past = getStoredDecisions(note.id);
     if (past.length > 0) {
-      setDecision(past[0]);
+      setDecision({ selectionContext: "", ...past[0] });
       setAnalysisId(past[0].analysisId);
       setAnalysisResults(getStoredAnalyses(past[0].analysisId));
     } else {
@@ -233,6 +234,7 @@ export default function DeepDiveModal({
         existingSummary: note.summary || "",
         keywords: note.keywords || "",
         marketTrendSummary: note.timeline || "",
+        selectionContext: "",
         coreClaim: "",
         articleType: "新技術",
         currentStage: "実証実験",
@@ -338,6 +340,7 @@ export default function DeepDiveModal({
         articleId: note.id,
         articleTitle: note.title || "",
         articleUrl: note.sourceUrl || "",
+        selectionContext: parsed.selectionContext || "",
         coreClaim: parsed.coreClaim || "",
         articleType: parsed.articleType || "新技術",
         currentStage: parsed.currentStage || "実証実験",
@@ -638,6 +641,7 @@ export default function DeepDiveModal({
       if (externalTargetTab === "decision") {
         const updatedDecision: DeepDiveDecision = {
           ...decision,
+          selectionContext: parsed.selectionContext || decision.selectionContext,
           coreClaim: parsed.coreClaim || decision.coreClaim,
           articleType: parsed.articleType || decision.articleType,
           currentStage: parsed.currentStage || decision.currentStage,
@@ -1009,27 +1013,43 @@ export default function DeepDiveModal({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-4">
                   <div>
-                    <label className="block font-semibold text-[var(--bright)] mb-1">記事の主要な主張</label>
+                    <label className="block font-semibold text-[var(--bright)] mb-1 flex items-center gap-1.5 text-sky-300">
+                      <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                      <span>なぜこの記事が取り上げられたのか（選定背景・文脈）</span>
+                    </label>
                     <AutoResizeTextarea
-                      value={decision.coreClaim}
-                      onChange={e => setDecision(prev => ({ ...prev, coreClaim: e.target.value }))}
-                      placeholder="この記事が提示している最も核心的な主張..."
-                      minRows={3}
-                      className="w-full bg-[#0d1117] border border-[var(--border2)] rounded-lg p-2.5 text-xs text-[var(--bright)] focus:outline-none focus:border-sky-500 leading-relaxed"
+                      value={decision.selectionContext || ""}
+                      onChange={e => setDecision(prev => ({ ...prev, selectionContext: e.target.value }))}
+                      placeholder="この記事が現在の業界やトレンドにおいてなぜ注目に値するのか、選定背景と文脈..."
+                      minRows={2}
+                      className="w-full bg-[#0d1117] border border-sky-500/40 rounded-lg p-2.5 text-xs text-[var(--bright)] focus:outline-none focus:border-sky-500 leading-relaxed shadow-xs"
                     />
                   </div>
 
-                  <div>
-                    <label className="block font-semibold text-[var(--bright)] mb-1">AIの総合判定要約</label>
-                    <AutoResizeTextarea
-                      value={decision.aiVerdict}
-                      onChange={e => setDecision(prev => ({ ...prev, aiVerdict: e.target.value }))}
-                      placeholder="AIによる深掘り価値の判定理由..."
-                      minRows={3}
-                      className="w-full bg-[#0d1117] border border-[var(--border2)] rounded-lg p-2.5 text-xs text-[var(--bright)] focus:outline-none focus:border-sky-500 leading-relaxed"
-                    />
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block font-semibold text-[var(--bright)] mb-1">記事の主要な主張</label>
+                      <AutoResizeTextarea
+                        value={decision.coreClaim}
+                        onChange={e => setDecision(prev => ({ ...prev, coreClaim: e.target.value }))}
+                        placeholder="この記事が提示している最も核心的な主張..."
+                        minRows={3}
+                        className="w-full bg-[#0d1117] border border-[var(--border2)] rounded-lg p-2.5 text-xs text-[var(--bright)] focus:outline-none focus:border-sky-500 leading-relaxed"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-[var(--bright)] mb-1">AIの総合判定要約</label>
+                      <AutoResizeTextarea
+                        value={decision.aiVerdict}
+                        onChange={e => setDecision(prev => ({ ...prev, aiVerdict: e.target.value }))}
+                        placeholder="AIによる深掘り価値の判定理由..."
+                        minRows={3}
+                        className="w-full bg-[#0d1117] border border-[var(--border2)] rounded-lg p-2.5 text-xs text-[var(--bright)] focus:outline-none focus:border-sky-500 leading-relaxed"
+                      />
+                    </div>
                   </div>
                 </div>
 

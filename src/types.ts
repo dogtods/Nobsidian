@@ -201,6 +201,7 @@ export interface DeepDiveDecision {
   existingSummary: string;
   keywords: string;
   marketTrendSummary: string;
+  selectionContext: string;
   coreClaim: string;
   articleType: string;
   currentStage: string;
