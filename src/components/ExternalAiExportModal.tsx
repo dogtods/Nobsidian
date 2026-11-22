@@ -10,6 +10,7 @@ interface ExternalAiExportModalProps {
     taskAnalysis: boolean;
     taskStructure: boolean;
     taskNewsDraft?: boolean;
+    taskDeepDiveScreening?: boolean;
   }) => void;
   onDownloadTextOnly?: () => void;
   isBulk?: boolean;
@@ -32,6 +33,7 @@ export default function ExternalAiExportModal({
   const [taskBacklink, setTaskBacklink] = useState(false);
   const [taskAnalysis, setTaskAnalysis] = useState(!isBulk);
   const [taskStructure, setTaskStructure] = useState(false);
+  const [taskDeepDiveScreening, setTaskDeepDiveScreening] = useState(false);
 
   if (!isOpen) return null;
 
@@ -145,6 +147,21 @@ export default function ExternalAiExportModal({
                 </span>
               </div>
             </label>
+
+            <label className="flex items-start gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5 cursor-pointer accent-[var(--purple)]"
+                checked={taskDeepDiveScreening}
+                onChange={(e) => setTaskDeepDiveScreening(e.target.checked)}
+              />
+              <div className="flex-1">
+                <span className="text-xs font-bold text-white block">🔍 深掘り判定・選定文脈の一括スクリーニング</span>
+                <span className="text-[10px] text-[var(--subtle)] mt-0.5 block">
+                  フォルダ内の全記事について、深掘り優先度（高・中・低）となぜこの記事が取り上げられたのか（選定背景）を評価するプロンプトを出力します。
+                </span>
+              </div>
+            </label>
           </div>
 
           {/* Backlink target scope (Only visible & applicable if taskBacklink is checked) */}
@@ -198,8 +215,8 @@ export default function ExternalAiExportModal({
           <button
             type="button"
             className="text-xs p-2 px-5 rounded-md font-bold bg-[#2ea043] hover:bg-[#34b64c] text-white cursor-pointer transition-all shadow-md active:scale-95 flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-            disabled={!taskNewsDraft && !taskAnalysis && !taskBacklink && !taskStructure}
-            onClick={() => onExport({ includeAll, taskBacklink, taskAnalysis, taskStructure, taskNewsDraft })}
+            disabled={!taskNewsDraft && !taskAnalysis && !taskBacklink && !taskStructure && !taskDeepDiveScreening}
+            onClick={() => onExport({ includeAll, taskBacklink, taskAnalysis, taskStructure, taskNewsDraft, taskDeepDiveScreening })}
           >
             <Download className="w-3.5 h-3.5" />
             <span>{taskNewsDraft ? "ニュース原稿プロンプトを出力" : "プロンプトを出力"}</span>
