@@ -376,6 +376,14 @@ const normalizeNoteItem = (n: Note): Note => {
     }
   }
 
+  let normColumnN = n.columnN !== undefined && n.columnN !== null ? String(n.columnN) : "";
+  if (!normColumnN && normKeywords) {
+    normColumnN = normKeywords;
+  }
+  if (!normKeywords && normColumnN) {
+    normKeywords = normColumnN;
+  }
+
   return {
     ...n,
     content: memoText,  // メモ書き画面（エディタ・プレビュー）にE列をそのまま配置
@@ -383,7 +391,7 @@ const normalizeNoteItem = (n: Note): Note => {
     keywords: normKeywords,
     columnJ: rawText,
     rawContent: rawText,
-    columnN: n.columnN !== undefined ? n.columnN : "",
+    columnN: normColumnN,
     rowIndex: n.rowIndex,
   };
 };
@@ -2024,12 +2032,14 @@ $x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$
   };
 
   const handleCreateNoteFromExternal = (title: string, content: string, folder: string, sourceUrl: string, timestamp?: number): Note => {
+    const f = folder ? folder.trim() : "";
     const newN: Note = {
       id: Math.random().toString(36).substring(2, 9) + Date.now().toString(36),
       title: title,
       content: content,
       summary: content, // E列用に同期
-      keywords: folder ? folder.trim() : "",
+      keywords: f,
+      columnN: f,
       sourceUrl: sourceUrl || "",
       createdAt: timestamp || Date.now(),
       updatedAt: Date.now()
