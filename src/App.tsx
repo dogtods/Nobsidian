@@ -94,7 +94,7 @@ import {
   loadAutoSyncPreferenceAsync,
   LS_KEY
 } from "./utils/storage";
-import { getStoredDecisions } from "./utils/deepDiveUtils";
+import { getStoredDecisions, saveStoredDecision } from "./utils/deepDiveUtils";
 
 // Import charts and config modals
 import HeatmapModal from "./components/HeatmapModal";
@@ -176,6 +176,15 @@ const cleanTextForSpeech = (rawText: string, title?: string): string => {
   const cleanTitle = (title || "").trim();
 
   if (!text && !cleanTitle) return "";
+
+  const summaryOnly = typeof window !== "undefined" && localStorage.getItem("cn_tts_summary_only") === "true";
+  if (summaryOnly) {
+    const summaryRegex = /【\s*要約\s*】([\s\S]*?)(?=【[^】]+】|$)/i;
+    const match = text.match(summaryRegex);
+    if (match && match[1] && match[1].trim()) {
+      text = match[1].trim();
+    }
+  }
 
   // 1. 保存日時・作成日時などの単一メタ情報行の除去（splitによる本文消失を防止し、行単位で安全に除去）
   text = text.replace(/^(?:>|\s*[-*+•▸]\s*)?(?:保存日時|保存日|作成日時|作成日|更新日時|更新日|取得日時|取得日|登録日時|登録日|公開日時|公開日|配信日時|配信日)[：:]\s*.*$/gim, '');
@@ -3734,8 +3743,8 @@ const renderMarkdownToElements = (contentStr: string) => {
     }
   };
 
-  const buildAnalysisPrompt = (activeNote: Note, options: { allTitles?: boolean; taskBacklink?: boolean; taskAnalysis?: boolean; taskStructure?: boolean; taskNewsDraft?: boolean } = {}): string => {
-    const { allTitles = false, taskBacklink = true, taskAnalysis = true, taskStructure = false, taskNewsDraft = false } = options;
+  const buildAnalysisPrompt = (activeNote: Note, options: { allTitles?: boolean; taskBacklink?: boolean; taskAnalysis?: boolean; taskStructure?: boolean; taskNewsDraft?: boolean; taskDeepDiveScreening?: boolean } = {}): string => {
+    const { allTitles = false, taskBacklink = true, taskAnalysis = true, taskStructure = false, taskNewsDraft = false, taskDeepDiveScreening = false } = options;
     const optimizeEnabled = localStorage.getItem("cn_optimize_api_tokens") !== "false";
     const maxCandidatesLimit = parseInt(localStorage.getItem("cn_max_candidates_limit") || "20", 10);
     const maxContentLength = parseInt(localStorage.getItem("cn_max_content_length") || "2500", 10);
@@ -3860,6 +3869,12 @@ const renderMarkdownToElements = (contentStr: string) => {
       instructions.push(`- 既存ノートの持つタグ（フォルダ）や抽出済みキーワード情報を手がかりに、テーマの潜在的なつながりを的確に捉え、リンク判定の抜け漏れがないようにしてください。`);
     }
 
+    if (taskDeepDiveScreening) {
+      jsonFields.push(`  "deep_dive": {\n    "priority": "high",\n    "selectionContext": "この記事がなぜこのテーマ・フォルダにおいて取り上げられたのか（選定理由・背景）"\n  }`);
+      instructions.push(`- deep_dive.priorityには "high" (高), "medium" (中), "low" (低) のいずれかを指定してください。`);
+      instructions.push(`- deep_dive.selectionContextには、この記事がなぜ選ばれ取り上げられたのかの理由と背景を簡潔に記述してください。`);
+    }
+
     const template = getStoredPrompt("ANALYZE");
     let prompt = template
       .replace("{title}", activeNote.title)
@@ -3886,6 +3901,7 @@ const renderMarkdownToElements = (contentStr: string) => {
       taskAnalysis?: boolean;
       taskStructure?: boolean;
       taskNewsDraft?: boolean;
+      taskDeepDiveScreening?: boolean;
       targetName?: string;
     } = {}
   ): string => {
@@ -3895,6 +3911,7 @@ const renderMarkdownToElements = (contentStr: string) => {
       taskAnalysis = false,
       taskStructure = false,
       taskNewsDraft = false,
+      taskDeepDiveScreening = false,
       targetName = "指定フォルダ"
     } = options;
     const optimizeEnabled = localStorage.getItem("cn_optimize_api_tokens") !== "false";
@@ -3918,16 +3935,25 @@ const renderMarkdownToElements = (contentStr: string) => {
 %%{init: {'theme': 'dark', 'themeVariables': { 'primaryColor': '#1f6feb', 'primaryTextColor': '#ffffff', 'primaryBorderColor': '#ffffff', 'lineColor': '#58a6ff', 'textColor': '#ffffff', 'background': '#0d1117', 'mainBkg': '#0d1117', 'nodeBorder': '#ffffff', 'clusterBkg': '#0d1117', 'edgeLabelBackground':'#0d1117', 'fontSize': '16px' }}}%%`;
       }
 
-      if (taskAnalysis) {
+      if (taskDeepDiveScreening) {
+        extraInstructions += `\n\n## 6. 深掘り判定・記事選択理由のスクリーニング
+- 各記事について、なぜこの記事がこのフォルダで取り上げられたのか（選定理由・背景: selectionContext）を評価し、深掘り優先度（priority: "high" | "medium" | "low"）を判定してください。`;
+      }
+
+      if (taskAnalysis || taskDeepDiveScreening) {
+        let jsonSnippet = `\n  {\n    "id": "記事のID"`;
+        if (taskAnalysis) {
+          jsonSnippet += `,\n    "keywords": ["キーワード1", "キーワード2"],\n    "summary": "この記事の要点を2〜3文で要約"`;
+        }
+        if (taskDeepDiveScreening) {
+          jsonSnippet += `,\n    "deep_dive": {\n      "priority": "high",\n      "selectionContext": "なぜこの記事がこのフォルダで取り上げられたのか（選定理由・背景）"\n    }`;
+        }
+        jsonSnippet += `\n  }`;
         extraInstructions += `\n\n## 【付録：システム連携用JSON配列】
 - アプリへの反映・個別メタデータ保存用として、ニュース原稿の後に以下のJSON配列ブロックを出力してください：
 \`\`\`json
 [
-  {
-    "id": "記事のID",
-    "keywords": ["キーワード1", "キーワード2", "キーワード3"],
-    "summary": "この記事の要点を2〜3文で要約"
-  }
+${jsonSnippet}
 ]
 \`\`\``;
       }
@@ -4002,6 +4028,12 @@ const renderMarkdownToElements = (contentStr: string) => {
       instructions.push(`- 既存ノートの持つタグ（フォルダ）やキーワード情報を手がかりに、テーマの潜在的なつながりを的確に捉え、リンク判定の抜け漏れがないようにしてください。`);
     }
 
+    if (taskDeepDiveScreening) {
+      jsonFields.push(`    "deep_dive": {\n      "priority": "high",\n      "selectionContext": "なぜこの記事がこのフォルダで取り上げられたのか（選定理由・背景）"\n    }`);
+      instructions.push(`- deep_dive.priorityには "high" (高), "medium" (中), "low" (低) のいずれかを指定してください。`);
+      instructions.push(`- deep_dive.selectionContextには、この記事がなぜこのフォルダにおいて取り上げられたのかの理由と背景を簡潔に記述してください。`);
+    }
+
     let notesText = "";
     targetNotesList.forEach(activeNote => {
        const compressedContent = compressContent(activeNote.content, Math.min(maxContentLength, 1500)); 
@@ -4059,6 +4091,7 @@ const renderMarkdownToElements = (contentStr: string) => {
       if (Array.isArray(parsed)) {
         let updatedCount = 0;
         let newNotesList = [...notes];
+        const newDeepDivePriorityMap = { ...deepDivePriorityMap };
         
         parsed.forEach((resultItem: any) => {
           if (!resultItem.id) return;
@@ -4089,6 +4122,38 @@ const renderMarkdownToElements = (contentStr: string) => {
               }
             }
             
+            if (resultItem.deep_dive) {
+              const p = resultItem.deep_dive.priority;
+              const ctx = resultItem.deep_dive.selectionContext;
+              if (p && ["high", "medium", "low"].includes(p)) {
+                newDeepDivePriorityMap[resultItem.id] = p;
+                const existingDec = getStoredDecisions().find(d => d.articleId === resultItem.id);
+                saveStoredDecision({
+                  analysisId: existingDec?.analysisId || (Math.random().toString(36).substring(2, 9) + Date.now().toString(36)),
+                  articleId: resultItem.id,
+                  articleTitle: current.title,
+                  articleUrl: current.sourceUrl || "",
+                  publishedDate: current.dateStr || "",
+                  registeredDate: existingDec?.registeredDate || formatDateStr(Date.now()),
+                  existingSummary: current.content || "",
+                  keywords: current.keywords || "",
+                  marketTrendSummary: existingDec?.marketTrendSummary || "",
+                  selectionContext: ctx || existingDec?.selectionContext || "",
+                  coreClaim: existingDec?.coreClaim || "",
+                  articleType: existingDec?.articleType || "ニュース・速報",
+                  currentStage: existingDec?.currentStage || "企画・構想",
+                  importanceEval: existingDec?.importanceEval || "",
+                  currentFeasibility: existingDec?.currentFeasibility || "",
+                  priority: p,
+                  reasonForDeepDive: existingDec?.reasonForDeepDive || "",
+                  reasonForSkipping: existingDec?.reasonForSkipping || "",
+                  missingInformation: existingDec?.missingInformation || "",
+                  recommendedIssues: existingDec?.recommendedIssues || [],
+                  ...existingDec
+                });
+              }
+            }
+            
             // D列には [folder:〇〇] や長いキーワード群を書き込まず、シンプルなフォルダ名だけを維持
             const folder = getFolder(current);
             const cleanFolder = (folder && folder !== "未分類") ? folder : "";
@@ -4109,6 +4174,7 @@ const renderMarkdownToElements = (contentStr: string) => {
         
         if (updatedCount > 0) {
           setNotes(newNotesList);
+          setDeepDivePriorityMap(newDeepDivePriorityMap);
           const active = getActiveNote();
           if (active) {
             triggerLocalSave(newNotesList, active.id);
@@ -4205,6 +4271,7 @@ const renderMarkdownToElements = (contentStr: string) => {
     taskAnalysis: boolean;
     taskStructure: boolean;
     taskNewsDraft?: boolean;
+    taskDeepDiveScreening?: boolean;
   }) => {
     const target = externalExportTarget;
     setExternalExportTarget(null);
@@ -4220,6 +4287,7 @@ const renderMarkdownToElements = (contentStr: string) => {
         taskAnalysis: options.taskAnalysis,
         taskStructure: options.taskStructure,
         taskNewsDraft: options.taskNewsDraft,
+        taskDeepDiveScreening: options.taskDeepDiveScreening,
       });
       
       const blob = new Blob([prompt], { type: 'text/plain;charset=utf-8' });
@@ -4247,6 +4315,7 @@ const renderMarkdownToElements = (contentStr: string) => {
         taskAnalysis: options.taskAnalysis,
         taskStructure: options.taskStructure,
         taskNewsDraft: options.taskNewsDraft,
+        taskDeepDiveScreening: options.taskDeepDiveScreening,
         targetName: target.folderName,
       });
 
@@ -4276,6 +4345,7 @@ const renderMarkdownToElements = (contentStr: string) => {
         taskAnalysis: options.taskAnalysis,
         taskStructure: options.taskStructure,
         taskNewsDraft: options.taskNewsDraft,
+        taskDeepDiveScreening: options.taskDeepDiveScreening,
         targetName: `大項目「${target.majorName}」`,
       });
 

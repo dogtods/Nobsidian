@@ -18,6 +18,7 @@ export default function SettingsModal({ isOpen, onClose, onPromptOpen, onSaveToa
   const [apiKey, setApiKey] = useState("");
   const [ttsApiKey, setTtsApiKey] = useState("");
   const [ttsSpeed, setTtsSpeed] = useState("1.2");
+  const [ttsSummaryOnly, setTtsSummaryOnly] = useState(false);
   const [useDeviceSpeech, setUseDeviceSpeech] = useState(false);
   const [deviceVoices, setDeviceVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [selectedVoiceURI, setSelectedVoiceURI] = useState("");
@@ -50,6 +51,7 @@ export default function SettingsModal({ isOpen, onClose, onPromptOpen, onSaveToa
       setApiKey(localStorage.getItem("cn_gemini_key") || "");
       setTtsApiKey(localStorage.getItem("cn_gcp_tts_key") || "");
       setTtsSpeed(localStorage.getItem("cn_tts_speed") || "1.2");
+      setTtsSummaryOnly(localStorage.getItem("cn_tts_summary_only") === "true");
       setUseDeviceSpeech(localStorage.getItem("cn_use_device_speech") === "true");
       setSelectedVoiceURI(localStorage.getItem("cn_selected_voice_uri") || "");
       setNoKeepAlive(localStorage.getItem("cn_debug_no_keepalive") === "1");
@@ -87,6 +89,7 @@ export default function SettingsModal({ isOpen, onClose, onPromptOpen, onSaveToa
     }
 
     localStorage.setItem("cn_tts_speed", ttsSpeed);
+    localStorage.setItem("cn_tts_summary_only", ttsSummaryOnly ? "true" : "false");
     localStorage.setItem("cn_use_device_speech", useDeviceSpeech ? "true" : "false");
     localStorage.setItem("cn_selected_voice_uri", selectedVoiceURI);
     localStorage.setItem("cn_debug_no_keepalive", noKeepAlive ? "1" : "0");
@@ -265,6 +268,26 @@ export default function SettingsModal({ isOpen, onClose, onPromptOpen, onSaveToa
               </div>
             )}
           </div>
+          {/* 【要約】セクションのみ読み上げる設定チェックボックス */}
+          <div className="mb-3 pt-2 border-t border-[var(--border2)]">
+            <label className="flex items-start gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                className="mt-0.5 accent-[var(--purple)] cursor-pointer"
+                checked={ttsSummaryOnly}
+                onChange={(e) => setTtsSummaryOnly(e.target.checked)}
+              />
+              <div className="flex-1">
+                <span className="text-[11px] font-bold text-white block">
+                  【要約】の下の文のみを読み上げる
+                </span>
+                <p className="text-[10px] text-[var(--subtle)] mt-0.5 leading-relaxed">
+                  有効にすると、記事内の【要約】と記載のある箇所から次の【】（【具体的数値・事実】など）の手前までの文面のみを読み上げます。
+                </p>
+              </div>
+            </label>
+          </div>
+
           <label className="text-[11px] text-[var(--subtle)] font-bold flex justify-between mb-1">
             <span>読み上げ速度</span>
             <span className="font-mono text-[var(--purple)]">{ttsSpeed}x</span>
