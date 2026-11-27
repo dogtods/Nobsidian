@@ -171,7 +171,7 @@ const formatVisualStructure = (raw: any): string => {
 // 1. 保存日時・作成日時などの単一メタ情報行のみを安全に除去（本文の途中切断や空化を完全根絶）
 // 2. 他記事へのリンク名称（[[...]]）や関連ノートブロックは一切読み上げない
 // 3. プレビューの見た目に基づき、Mermaid図や生JSONの構文、Markdown記号、URLなどを適切に除去・変換
-const cleanTextForSpeech = (rawText: string, title?: string): string => {
+const cleanTextForSpeech = (rawText: string, title?: string, notesList?: Note[]): string => {
   let text = (rawText || "").trim();
   const cleanTitle = (title || "").trim();
 
@@ -186,16 +186,34 @@ const cleanTextForSpeech = (rawText: string, title?: string): string => {
     }
   }
 
+  const existingNoteTitles = new Set(
+    (notesList || []).map(n => (n.title || "").trim().toLowerCase())
+  );
+
   // 1. 保存日時・作成日時などの単一メタ情報行の除去（splitによる本文消失を防止し、行単位で安全に除去）
   text = text.replace(/^(?:>|\s*[-*+•▸]\s*)?(?:保存日時|保存日|作成日時|作成日|更新日時|更新日|取得日時|取得日|登録日時|登録日|公開日時|公開日|配信日時|配信日)[：:]\s*.*$/gim, '');
 
-  // 2. 【重要】他記事へのリンク名称・関連ノートの完全除外（★ユーザー要望: ほか記事へのリンク名称は読み上げない）
-  // 2-1. 見出しセクション「## 関連ノート」「### 関連ノート」「## 関連記事」等と後続リンク一覧を除去
+  // 2. 関連ノート/記事セクションの除去
   text = text.replace(/(?:^|\n)(?:#{1,6}\s+|【\s*)関連(?:ノート|記事|リンク|ナレッジ)[：:]?\s*】?[\s\S]*?(?=(?:\n#{1,6}\s+|\n【|$))/gi, '');
-  // 2-2. 行全体が他記事リンク（例: `- [[ノートA]]`、`[[ノートA]]`、`- [[ノートA|別名]]`）の行を丸ごと削除
-  text = text.replace(/^\s*(?:[-*+•▸]\s+)?\[\[[^\]]+\]\]\s*$/gm, '');
-  // 2-3. 文中に残っている [[記事名]] や [[記事名|別名]] のリンク記法（コロン含む）を除去（例: `- [[産業動向]]: 説明` -> `- 説明`）
-  text = text.replace(/\[\[[^\]]+\]\]\s*[:：]?\s*/g, '');
+
+  // 3. 【重要】別記事へのリンクは読まないが、単語のリンク（リンク先ノートがないもの）は読み上げる
+  text = text.replace(/^\s*(?:[-*+•▸]\s+)?\[\[([^\]|]+)(?:\|([^\]]+))?\]\]\s*$/gm, (match, target, display) => {
+    const cleanTarget = (target || "").trim().toLowerCase();
+    const displayName = (display ? display : target).trim();
+    if (existingNoteTitles.has(cleanTarget)) {
+      return ''; // 別記事へのリンク: 読まない
+    }
+    return displayName; // 単語のリンク: 読み上げる
+  });
+
+  text = text.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (match, target, display) => {
+    const cleanTarget = (target || "").trim().toLowerCase();
+    const displayName = (display ? display : target).trim();
+    if (existingNoteTitles.has(cleanTarget)) {
+      return ''; // 別記事へのリンク: 読まない
+    }
+    return displayName; // 単語のリンク: 読み上げる
+  });
 
   // 3. 【重要】プレビューの表示に基づくクリーンアップ
   // 3-1. Mermaidコードブロックの除去（図形構文は読み上げない）
@@ -1151,6 +1169,7 @@ export default function App() {
     cancelText?: string;
     variant?: "primary" | "danger" | "success";
     onConfirm: () => void;
+    onCancel?: () => void;
   }>({
     isOpen: false,
     title: "",
@@ -1165,6 +1184,7 @@ export default function App() {
     cancelText?: string;
     variant?: "primary" | "danger" | "success";
     onConfirm: () => void;
+    onCancel?: () => void;
   }) => {
     setConfirmState({
       isOpen: true,
@@ -1175,6 +1195,12 @@ export default function App() {
       variant: params.variant,
       onConfirm: () => {
         params.onConfirm();
+        setConfirmState(prev => ({ ...prev, isOpen: false }));
+      },
+      onCancel: () => {
+        if (params.onCancel) {
+          params.onCancel();
+        }
         setConfirmState(prev => ({ ...prev, isOpen: false }));
       }
     });
@@ -2419,7 +2445,19 @@ $x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$
       setActiveId(target.id);
       setMode("preview");
     } else {
-      handleCreateNote(targetTitle);
+      showConfirm({
+        title: `リンク「${targetTitle}」の操作`,
+        message: `「${targetTitle}」のノートはまだ存在しません。ウェブ検索を行いますか、それとも新記事として作成しますか？`,
+        confirmText: "🔍 ネット検索する",
+        cancelText: "📝 新記事を作成する",
+        variant: "primary",
+        onConfirm: () => {
+          window.open(`https://www.google.com/search?q=${encodeURIComponent(targetTitle)}`, '_blank');
+        },
+        onCancel: () => {
+          handleCreateNote(targetTitle);
+        }
+      });
     }
   };
 
@@ -5782,7 +5820,7 @@ ${jsonSnippet}
         || (currentNote.summary && currentNote.summary.trim())
         || (currentNote.rawContent && currentNote.rawContent.trim())
         || "";
-      const cleanText = cleanTextForSpeech(rawBody, currentNote.title);
+      const cleanText = cleanTextForSpeech(rawBody, currentNote.title, notes);
       
       if (!cleanText) {
         setTtsQueue(prev => prev.slice(1));
@@ -6353,7 +6391,7 @@ ${jsonSnippet}
       || (active.summary && active.summary.trim())
       || (active.rawContent && active.rawContent.trim())
       || "";
-    return cleanTextForSpeech(rawText, active.title);
+    return cleanTextForSpeech(rawText, active.title, notes);
   }, [activeId, notes]);
 
   // 音声読み上げ（現在の記事）の予想所要時間（秒）
@@ -6387,7 +6425,7 @@ ${jsonSnippet}
         || (n.summary && n.summary.trim())
         || (n.rawContent && n.rawContent.trim())
         || "";
-      const clean = cleanTextForSpeech(raw, n.title);
+      const clean = cleanTextForSpeech(raw, n.title, notes);
       const pCount = (clean.match(/[、。！？\n,!?]/g) || []).length;
       const chars = clean.replace(/[\s\r\n]/g, "").length;
       totalChars += chars;
@@ -10648,7 +10686,7 @@ ${jsonSnippet}
         cancelText={confirmState.cancelText}
         variant={confirmState.variant}
         onConfirm={confirmState.onConfirm}
-        onCancel={() => setConfirmState(prev => ({ ...prev, isOpen: false }))}
+        onCancel={confirmState.onCancel || (() => setConfirmState(prev => ({ ...prev, isOpen: false })))}
       />
 
       <SyncManagerModal

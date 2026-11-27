@@ -33,6 +33,7 @@ export default function SettingsModal({ isOpen, onClose, onPromptOpen, onSaveToa
   const [noKeepAlive, setNoKeepAlive] = useState(false);
   const [showTtsDebugLog, setShowTtsDebugLog] = useState(false);
   const [learningSpreadsheetUrl, setLearningSpreadsheetUrl] = useState("");
+  const [wikiLinkWebSearch, setWikiLinkWebSearch] = useState(true);
 
   useEffect(() => {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -57,6 +58,7 @@ export default function SettingsModal({ isOpen, onClose, onPromptOpen, onSaveToa
       setNoKeepAlive(localStorage.getItem("cn_debug_no_keepalive") === "1");
       setShowTtsDebugLog(localStorage.getItem("cn_show_tts_log") === "true");
       setLearningSpreadsheetUrl(localStorage.getItem("cn_learning_spreadsheet_url") || "");
+      setWikiLinkWebSearch(localStorage.getItem("cn_wikilink_web_search") !== "false");
       let m = localStorage.getItem("cn_gemini_model") || "gemini-2.5-flash"; setModel(m);
       setTemp(localStorage.getItem("cn_gemini_temp") || "0.1");
       setTokens(localStorage.getItem("cn_gemini_tokens") || "1024");
@@ -94,6 +96,7 @@ export default function SettingsModal({ isOpen, onClose, onPromptOpen, onSaveToa
     localStorage.setItem("cn_selected_voice_uri", selectedVoiceURI);
     localStorage.setItem("cn_debug_no_keepalive", noKeepAlive ? "1" : "0");
     localStorage.setItem("cn_show_tts_log", showTtsDebugLog ? "true" : "false");
+    localStorage.setItem("cn_wikilink_web_search", wikiLinkWebSearch ? "true" : "false");
     localStorage.setItem("cn_gemini_model", model);
     localStorage.setItem("cn_gemini_temp", temp);
     localStorage.setItem("cn_gemini_tokens", tokens);
@@ -445,6 +448,25 @@ export default function SettingsModal({ isOpen, onClose, onPromptOpen, onSaveToa
               📥 取り込みを開く →
             </button>
           </div>
+        </div>
+
+        <div className="border-t border-[var(--border)] pt-3.5">
+          <label className="flex items-start gap-2 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              className="mt-0.5 accent-[var(--purple)] cursor-pointer"
+              checked={wikiLinkWebSearch}
+              onChange={(e) => setWikiLinkWebSearch(e.target.checked)}
+            />
+            <div className="flex-1">
+              <span className="text-[11px] font-bold text-white block">
+                存在しないリンクのタップ時にネット検索を行う
+              </span>
+              <p className="text-[10px] text-[var(--subtle)] mt-0.5 leading-relaxed">
+                有効（デフォルト）の場合、アプリ内にまだノートがないリンクをタップするとGoogle検索を別タブで開きます。チェックを外すと従来通り新記事作成となります。
+              </p>
+            </div>
+          </label>
         </div>
 
         <div className="border-t border-[var(--border)] pt-3.5">
