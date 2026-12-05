@@ -498,10 +498,7 @@ export default function ImportModal({
         const content = String(item.highlights || item.all || item.summary || "");
         const summary = String(item.highlights || item.summary || "");
         const tags = String(item.tags || "一般");
-        let keywords = tags;
-        if (tags && !keywords.includes("[folder:")) {
-          keywords = `[folder:${tags}], ${keywords}`;
-        }
+        let keywords = String(item.keywords || tags);
         const sourceUrl = String(item.url || "");
         const rawContent = String(item.all || "");
         const timeline = String(item.timeline || "");
