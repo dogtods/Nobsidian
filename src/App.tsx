@@ -3997,7 +3997,7 @@ ${jsonSnippet}
       }
 
       let existingTitlesSection = "";
-      if (taskBacklink && allTitles) {
+      if (taskBacklink) {
         const existingTitles = notes
           .map(n => {
             if (optimizeEnabled) {
