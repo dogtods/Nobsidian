@@ -3781,8 +3781,8 @@ const renderMarkdownToElements = (contentStr: string) => {
     }
   };
 
-  const buildAnalysisPrompt = (activeNote: Note, options: { allTitles?: boolean; taskBacklink?: boolean; taskAnalysis?: boolean; taskStructure?: boolean; taskNewsDraft?: boolean; taskDeepDiveScreening?: boolean } = {}): string => {
-    const { allTitles = false, taskBacklink = true, taskAnalysis = true, taskStructure = false, taskNewsDraft = false, taskDeepDiveScreening = false } = options;
+  const buildAnalysisPrompt = (activeNote: Note, options: { allTitles?: boolean; taskBacklink?: boolean; taskAnalysis?: boolean; taskStructure?: boolean; taskNewsDraft?: boolean; taskDeepDiveScreening?: boolean; taskDailyDigest?: boolean; taskGoogleSlides?: boolean } = {}): string => {
+    const { allTitles = false, taskBacklink = true, taskAnalysis = true, taskStructure = false, taskNewsDraft = false, taskDeepDiveScreening = false, taskDailyDigest = false, taskGoogleSlides = false } = options;
     const optimizeEnabled = localStorage.getItem("cn_optimize_api_tokens") !== "false";
     const maxCandidatesLimit = parseInt(localStorage.getItem("cn_max_candidates_limit") || "20", 10);
     const maxContentLength = parseInt(localStorage.getItem("cn_max_content_length") || "2500", 10);
@@ -3844,9 +3844,21 @@ const renderMarkdownToElements = (contentStr: string) => {
     const skipKw = localStorage.getItem("cn_ai_opt_skip_keywords");
     const optSkipKeywords = skipKw === null ? true : skipKw === "true";
 
-    // ニュース原稿モード（単体ノート）
-    if (options.taskNewsDraft) {
+    // ニュース原稿・ダイジェスト・スライド構成モード（単体ノート）
+    if (options.taskNewsDraft || taskDailyDigest || taskGoogleSlides) {
       let extraInstructions = "";
+      if (taskDailyDigest) {
+        extraInstructions += `\n\n## 🌟 3行の核心 ＋ 1枚のMermaid図（デイリーダイジェスト形式）\n- 以下の構成を含むダイジェスト解説を作成してください：\n  1. 【3行の核心】: 記事の本質的メッセージを3行の箇条書きでシャープに要約。\n  2. 【1枚のMermaid図解】: 全体を俯瞰する完全なMermaid図（theme init行付き）。`;
+      }
+      if (taskGoogleSlides) {
+        extraInstructions += `\n\n## 📊 Googleスライド用プレゼン構成（スライド別レイアウト）
+- 記事の内容を基に、Googleスライドやプレゼンテーションでそのまま利用できるスライド別構成（Slide Deck）としてまとめてください：
+  - [スライド1] 表題・メインテーマ・サブタイトル
+  - [スライド2] 3行の核心（ワンライナー3選）
+  - [スライド3] 本文の構造・因果関係を示すMermaid図解（theme init行付き）
+  - [スライド4] キーファクトと詳細解説
+  - [最終スライド] まとめ・今後の展望`;
+      }
       if (taskStructure) {
         extraInstructions += `\n\n## 3. 構造化図解（Mermaid）\n- 本文の比較・時系列・因果関係を示すMermaid図（flowchart または timeline）を作成してください。`;
       }
@@ -3940,6 +3952,8 @@ const renderMarkdownToElements = (contentStr: string) => {
       taskStructure?: boolean;
       taskNewsDraft?: boolean;
       taskDeepDiveScreening?: boolean;
+      taskDailyDigest?: boolean;
+      taskGoogleSlides?: boolean;
       targetName?: string;
     } = {}
   ): string => {
@@ -3950,13 +3964,15 @@ const renderMarkdownToElements = (contentStr: string) => {
       taskStructure = false,
       taskNewsDraft = false,
       taskDeepDiveScreening = false,
+      taskDailyDigest = false,
+      taskGoogleSlides = false,
       targetName = "指定フォルダ"
     } = options;
     const optimizeEnabled = localStorage.getItem("cn_optimize_api_tokens") !== "false";
     const maxContentLength = parseInt(localStorage.getItem("cn_max_content_length") || "2500", 10);
 
-    // 1. ニュース原稿モード（当該フォルダ内の記事群を1本に集約した外部AI用プロンプト）
-    if (taskNewsDraft) {
+    // 1. ニュース原稿・デイリーダイジェスト・スライド構成モード（当該フォルダ内の記事群を1本に集約した外部AI用プロンプト）
+    if (taskNewsDraft || taskDailyDigest || taskGoogleSlides) {
       let notesText = "";
       targetNotesList.forEach((activeNote, idx) => {
         const compressedContent = compressContent(activeNote.content, Math.min(maxContentLength, 1500));
@@ -3966,6 +3982,22 @@ const renderMarkdownToElements = (contentStr: string) => {
       });
 
       let extraInstructions = "";
+      if (taskDailyDigest) {
+        extraInstructions += `\n\n## 🌟 3行の核心 ＋ 1枚のMermaid図（デイリーダイジェスト形式）
+- フォルダ内の全記事を総括し、記事群の最上部に以下の構成を必ず含めてください：
+  1. 【3行の核心（ワンライナー）】: 記事群全体の最も重要なインサイトを3行の箇条書きでシャープに抽出。
+  2. 【1枚の完全なMermaid図解】: 全体を俯瞰する完全なMermaid図（先頭に次のinit行を必ず挿入:
+     %%{init: {'theme': 'dark', 'themeVariables': { 'primaryColor': '#1f6feb', 'primaryTextColor': '#ffffff', 'primaryBorderColor': '#ffffff', 'lineColor': '#58a6ff', 'textColor': '#ffffff', 'background': '#0d1117', 'mainBkg': '#0d1117', 'nodeBorder': '#ffffff', 'clusterBkg': '#0d1117', 'edgeLabelBackground':'#0d1117', 'fontSize': '16px' }}}%%）`;
+      }
+      if (taskGoogleSlides) {
+        extraInstructions += `\n\n## 📊 Googleスライド用プレゼン構成（スライド別レイアウト）
+- フォルダ内の全記事を総括し、Googleスライド等のプレゼンテーション資料としてそのまま活用できるスライド構成（Slide Deck）で出力してください：
+  - [スライド1: タイトル] フォルダテーマ・全体概要
+  - [スライド2: 3行の核心] 記事群全体の本質的インサイト3選
+  - [スライド3: 全体図解] 記事群のつながり・構造を示すMermaid図（先頭にtheme init行付き）
+  - [スライド4〜] 各記事ごとの個別解説スライド（タイトル、要点、キーファクト）
+  - [最終スライド: まとめ] 全体トレンドとネクストアクション`;
+      }
       if (taskStructure) {
         extraInstructions += `\n\n## 5. 記事群の構造化図解（Mermaid）
 - 記事群の相互関係・因果関係や時系列推移を、理解しやすい完全なMermaid記法の図（flowchart または timeline）として出力してください。
@@ -4310,6 +4342,8 @@ ${jsonSnippet}
     taskStructure: boolean;
     taskNewsDraft?: boolean;
     taskDeepDiveScreening?: boolean;
+    taskDailyDigest?: boolean;
+    taskGoogleSlides?: boolean;
   }) => {
     const target = externalExportTarget;
     setExternalExportTarget(null);
@@ -4326,6 +4360,8 @@ ${jsonSnippet}
         taskStructure: options.taskStructure,
         taskNewsDraft: options.taskNewsDraft,
         taskDeepDiveScreening: options.taskDeepDiveScreening,
+        taskDailyDigest: options.taskDailyDigest,
+        taskGoogleSlides: options.taskGoogleSlides,
       });
       
       const blob = new Blob([prompt], { type: 'text/plain;charset=utf-8' });
@@ -4354,6 +4390,8 @@ ${jsonSnippet}
         taskStructure: options.taskStructure,
         taskNewsDraft: options.taskNewsDraft,
         taskDeepDiveScreening: options.taskDeepDiveScreening,
+        taskDailyDigest: options.taskDailyDigest,
+        taskGoogleSlides: options.taskGoogleSlides,
         targetName: target.folderName,
       });
 
@@ -4384,6 +4422,8 @@ ${jsonSnippet}
         taskStructure: options.taskStructure,
         taskNewsDraft: options.taskNewsDraft,
         taskDeepDiveScreening: options.taskDeepDiveScreening,
+        taskDailyDigest: options.taskDailyDigest,
+        taskGoogleSlides: options.taskGoogleSlides,
         targetName: `大項目「${target.majorName}」`,
       });
 

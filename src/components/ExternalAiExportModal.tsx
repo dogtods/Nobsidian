@@ -11,6 +11,8 @@ interface ExternalAiExportModalProps {
     taskStructure: boolean;
     taskNewsDraft?: boolean;
     taskDeepDiveScreening?: boolean;
+    taskDailyDigest?: boolean;
+    taskGoogleSlides?: boolean;
   }) => void;
   onDownloadTextOnly?: () => void;
   isBulk?: boolean;
@@ -34,6 +36,8 @@ export default function ExternalAiExportModal({
   const [taskAnalysis, setTaskAnalysis] = useState(!isBulk);
   const [taskStructure, setTaskStructure] = useState(false);
   const [taskDeepDiveScreening, setTaskDeepDiveScreening] = useState(false);
+  const [taskDailyDigest, setTaskDailyDigest] = useState(false);
+  const [taskGoogleSlides, setTaskGoogleSlides] = useState(false);
 
   if (!isOpen) return null;
 
@@ -162,6 +166,36 @@ export default function ExternalAiExportModal({
                 </span>
               </div>
             </label>
+
+            <label className="flex items-start gap-2 cursor-pointer pt-2 border-t border-[var(--border2)]/50">
+              <input
+                type="checkbox"
+                className="mt-0.5 cursor-pointer accent-amber-400"
+                checked={taskDailyDigest}
+                onChange={(e) => setTaskDailyDigest(e.target.checked)}
+              />
+              <div className="flex-1">
+                <span className="text-xs font-bold text-amber-300 block">🌟 3行の核心 ＋ 1枚のMermaid図（デイリーダイジェスト形式）</span>
+                <span className="text-[10px] text-[var(--subtle)] mt-0.5 block">
+                  「3行の核心（ワンライナー）」と「全体を俯瞰する1枚の完全なMermaid図解」を盛り込んだ要約まとめ記事を作成する指示をプロンプトに追加します。
+                </span>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2 cursor-pointer pt-2 border-t border-[var(--border2)]/50">
+              <input
+                type="checkbox"
+                className="mt-0.5 cursor-pointer accent-blue-400"
+                checked={taskGoogleSlides}
+                onChange={(e) => setTaskGoogleSlides(e.target.checked)}
+              />
+              <div className="flex-1">
+                <span className="text-xs font-bold text-blue-300 block">📊 Googleスライド用構成（スライド別レイアウト出力）</span>
+                <span className="text-[10px] text-[var(--subtle)] mt-0.5 block">
+                  「スライド1: タイトル」「スライド2: 3行の核心」「スライド3: 全体図解(Mermaid)」「スライド4〜: 各記事の解説」といったスライド別構成のプロンプトを出力します。
+                </span>
+              </div>
+            </label>
           </div>
 
           {/* Backlink target scope (Only visible & applicable if taskBacklink is checked) */}
@@ -215,8 +249,8 @@ export default function ExternalAiExportModal({
           <button
             type="button"
             className="text-xs p-2 px-5 rounded-md font-bold bg-[#2ea043] hover:bg-[#34b64c] text-white cursor-pointer transition-all shadow-md active:scale-95 flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-            disabled={!taskNewsDraft && !taskAnalysis && !taskBacklink && !taskStructure && !taskDeepDiveScreening}
-            onClick={() => onExport({ includeAll, taskBacklink, taskAnalysis, taskStructure, taskNewsDraft, taskDeepDiveScreening })}
+            disabled={!taskNewsDraft && !taskAnalysis && !taskBacklink && !taskStructure && !taskDeepDiveScreening && !taskDailyDigest && !taskGoogleSlides}
+            onClick={() => onExport({ includeAll, taskBacklink, taskAnalysis, taskStructure, taskNewsDraft, taskDeepDiveScreening, taskDailyDigest, taskGoogleSlides })}
           >
             <Download className="w-3.5 h-3.5" />
             <span>{taskNewsDraft ? "ニュース原稿プロンプトを出力" : "プロンプトを出力"}</span>
