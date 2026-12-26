@@ -106,6 +106,14 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
   const [newTarget, setNewTarget] = useState("");
   const [newReason, setNewReason] = useState("");
 
+  const [selectedCausalIds, setSelectedCausalIds] = useState<Set<string>>(() => new Set());
+  const [chainDepth, setChainDepth] = useState<number>(2);
+  const [causalLinkSearch, setCausalLinkSearch] = useState<string>("");
+
+  useEffect(() => {
+    setSelectedCausalIds(new Set(links.map(l => l.id || `${l.source}__${l.target}`)));
+  }, [links]);
+
   // 外部AI連携
   const [promptCount, setPromptCount] = useState(20);
   const [selectedFolder, setSelectedFolder] = useState<string>("all");
@@ -259,14 +267,55 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
   }, [links]);
 
   const generateCausalReportPrompt = () => {
-    if (!links || links.length === 0) return "";
-    
-    const linksText = links.map((l, i) => 
+    const activeLinks = links.filter(l => selectedCausalIds.has(l.id || `${l.source}__${l.target}`));
+    if (activeLinks.length === 0) return "";
+
+    const adj = new Map<string, Array<{ target: string; reason: string; link: CausalLink }>>();
+    links.forEach(l => {
+      if (!l.source || !l.target) return;
+      const s = l.source.trim();
+      const t = l.target.trim();
+      if (!adj.has(s)) adj.set(s, []);
+      adj.get(s)!.push({ target: t, reason: l.reason || "", link: l });
+    });
+
+    const chainPaths: string[] = [];
+    const visitedPaths = new Set<string>();
+
+    const dfs = (current: string, path: string[], depth: number) => {
+      if (depth > chainDepth || !adj.has(current)) {
+        if (path.length > 1) {
+          const pathStr = path.join(" ➔ ");
+          if (!visitedPaths.has(pathStr)) {
+            visitedPaths.add(pathStr);
+            chainPaths.push(pathStr);
+          }
+        }
+        return;
+      }
+      for (const next of adj.get(current)!) {
+        if (!path.includes(next.target)) {
+          dfs(next.target, [...path, next.target], depth + 1);
+        }
+      }
+    };
+
+    activeLinks.forEach(l => {
+      const s = l.source.trim();
+      const t = l.target.trim();
+      dfs(s, [s, t], 1);
+    });
+
+    const linksText = activeLinks.map((l, i) => 
       `[因果リンク ${i + 1}] ${l.source} ➔ ${l.target}\n- 理由/メカニズム: ${l.reason || "なし"}\n- 期間/週: ${l.periodKey || l.weekLabel || "—"}${l.articleTitle ? `\n- 関連記事: ${l.articleTitle}` : ""}${l.detailedInference ? `\n- 詳細推論・図解:\n${l.detailedInference}` : ""}`
     ).join("\n\n---\n\n");
 
+    const chainsText = chainPaths.length > 0 
+      ? chainPaths.map((p, idx) => `[数珠つなぎパス ${idx + 1}] ${p}`).join("\n")
+      : "（展開できる数珠つなぎパスなし）";
+
     const relatedNotesText = notes
-      .filter(n => links.some(l => 
+      .filter(n => activeLinks.some(l => 
         (l.articleTitle && n.title.includes(l.articleTitle)) ||
         n.content.includes(l.source) ||
         n.content.includes(l.target)
@@ -275,21 +324,27 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
       .map(n => `### ${n.title}\n${n.content.slice(0, 1500)}`)
       .join("\n\n---\n\n");
 
-    const promptTemplate = getStoredPrompt("REPORT") || `以下のナレッジ・因果リンク群を分析し、包括的な総合レポートを作成してください。
+    const promptTemplate = getStoredPrompt("REPORT") || `以下のナレッジ・因果リンク群および数珠つなぎ（マルチホップ）の因果連鎖を分析し、包括的な総合レポートを作成してください。
 
-## 🌐 因果ネットワーク関係一覧
+## 🌐 選択された因果リンク一覧 ({count}件)
 {causal_links}
+
+## 🔗 因果の数珠つなぎ（最大 {depth} ホップの連鎖パス）
+{chains_text}
 
 ## 📄 関連する記事・ノート本文
 {notes_content}
 
-## 指示
-1. 因子間の因果関係（原因と結果）の構造を網羅的に分析し、全体的なメカニズムやトレンドをまとめてください。
-2. 最も影響力の大きい因果ハブ（上流の要因）と、波及効果（下流の結果）を整理してください。
-3. 今後の戦略的な示唆やネクストアクションを提言してください。`;
+## 分析・回答の必須指示（深掘り・派生・未来予測）
+1. **因果が成り立つ理由とメカニズム**: それぞれの因果リンクにおいて、なぜその原因からその結果が生じるのか（背景にある論理的メカニズム・前提条件）を深く解明してください。
+2. **派生と波及効果**: その因果がさらにどのような別の領域・因子・市場へ派生・拡大していくか（2次・3次波及）を分析してください。
+3. **もたらされる可能性のある結果（シナリオ分析）**: 中長期的にどのような結果・影響をもたらす可能性があるか、ポジティブ・ネガティブ両面の結果予測と示唆をまとめてください。`;
 
     const prompt = promptTemplate
+      .replace("{count}", String(activeLinks.length))
+      .replace("{depth}", String(chainDepth))
       .replace("{causal_links}", linksText)
+      .replace("{chains_text}", chainsText)
       .replace("{notes_content}", relatedNotesText || "（関連ノート本文なし）");
 
     return prompt;
@@ -1105,6 +1160,93 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
                     <Copy className="w-3.5 h-3.5 text-blue-400" />
                     <span>コードをコピー</span>
                   </button>
+                </div>
+              </div>
+
+              {/* 🎯 レポート用 因果リンク選択 & 数珠つなぎ（ホップ数）設定パネル */}
+              <div className="bg-[#161b22] border border-[var(--border2)] rounded-xl p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-[var(--border2)]">
+                  <div className="flex items-center gap-2">
+                    <Filter className="w-4 h-4 text-purple-400" />
+                    <span className="text-xs font-bold text-[var(--bright)]">🎯 レポート用 因果リンクの選択 ＆ 数珠つなぎ（ホップ数）設定</span>
+                    <span className="text-[10px] bg-purple-500/20 text-purple-300 border border-purple-500/40 px-2 py-0.5 rounded-full font-bold">
+                      選択中: {selectedCausalIds.size} / {links.length} 件
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCausalIds(new Set(links.map(l => l.id || `${l.source}__${l.target}`)))}
+                      className="px-2 py-1 bg-[#21262d] hover:bg-[#30363d] text-gray-300 rounded text-[11px] cursor-pointer"
+                    >
+                      全選択
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCausalIds(new Set())}
+                      className="px-2 py-1 bg-[#21262d] hover:bg-[#30363d] text-gray-300 rounded text-[11px] cursor-pointer"
+                    >
+                      全解除
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center text-xs">
+                  <label className="space-y-1">
+                    <span className="font-semibold text-[var(--bright)]">数珠つなぎの深さ（ホップ数）:</span>
+                    <select
+                      value={chainDepth}
+                      onChange={e => setChainDepth(Number(e.target.value))}
+                      className="w-full bg-[#0d1117] border border-[var(--border2)] rounded px-2 py-1.5 text-xs text-[var(--bright)]"
+                    >
+                      <option value={1}>1ホップ（直接の因果ペアのみ）</option>
+                      <option value={2}>2ホップ（A ➔ B ➔ C の連鎖まで追跡）</option>
+                      <option value={3}>3ホップ（A ➔ B ➔ C ➔ D の広範囲な波及）</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-semibold text-[var(--bright)]">リンクの絞り込み検索:</span>
+                    <input
+                      type="text"
+                      placeholder="原因・結果・理由で検索..."
+                      value={causalLinkSearch}
+                      onChange={e => setCausalLinkSearch(e.target.value)}
+                      className="w-full bg-[#0d1117] border border-[var(--border2)] rounded px-2.5 py-1.5 text-xs text-[var(--bright)] placeholder-[var(--muted)]"
+                    />
+                  </label>
+                </div>
+
+                {/* Checklist of Links */}
+                <div className="max-h-40 overflow-y-auto space-y-1 pr-1 border border-[var(--border2)] rounded-lg p-2 bg-[#0d1117]">
+                  {links
+                    .filter(l => {
+                      if (!causalLinkSearch.trim()) return true;
+                      const q = causalLinkSearch.trim().toLowerCase();
+                      return l.source.toLowerCase().includes(q) || l.target.toLowerCase().includes(q) || (l.reason && l.reason.toLowerCase().includes(q));
+                    })
+                    .map(l => {
+                      const id = l.id || `${l.source}__${l.target}`;
+                      const isChecked = selectedCausalIds.has(id);
+                      return (
+                        <label key={id} className="flex items-center gap-2 p-1.5 hover:bg-[#161b22] rounded cursor-pointer text-xs">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={e => {
+                              const next = new Set(selectedCausalIds);
+                              if (e.target.checked) next.add(id);
+                              else next.delete(id);
+                              setSelectedCausalIds(next);
+                            }}
+                            className="accent-purple-500 w-3.5 h-3.5 cursor-pointer"
+                          />
+                          <span className="font-bold text-emerald-300">{l.source}</span>
+                          <ArrowRight className="w-3 h-3 text-gray-400 shrink-0" />
+                          <span className="font-bold text-blue-300">{l.target}</span>
+                          {l.reason && <span className="text-[10px] text-gray-400 truncate ml-1">({l.reason})</span>}
+                        </label>
+                      );
+                    })}
                 </div>
               </div>
 
