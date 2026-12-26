@@ -26,6 +26,7 @@ import {
 import CausalLagPanel from "./CausalLagPanel";
 import { MermaidViewer } from "./MermaidViewer";
 import ArticleExportModal from "./ArticleExportModal";
+import { getStoredPrompt } from "./PromptSettingsModal";
 import { getFolderFromKeywords, getFolderFromColumnN } from "../utils/graphDataParser";
 import {
   ArrowRight,
@@ -256,6 +257,75 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
 
     return code;
   }, [links]);
+
+  const generateCausalReportPrompt = () => {
+    if (!links || links.length === 0) return "";
+    
+    const linksText = links.map((l, i) => 
+      `[因果リンク ${i + 1}] ${l.source} ➔ ${l.target}\n- 理由/メカニズム: ${l.reason || "なし"}\n- 期間/週: ${l.periodKey || l.weekLabel || "—"}${l.articleTitle ? `\n- 関連記事: ${l.articleTitle}` : ""}${l.detailedInference ? `\n- 詳細推論・図解:\n${l.detailedInference}` : ""}`
+    ).join("\n\n---\n\n");
+
+    const relatedNotesText = notes
+      .filter(n => links.some(l => 
+        (l.articleTitle && n.title.includes(l.articleTitle)) ||
+        n.content.includes(l.source) ||
+        n.content.includes(l.target)
+      ))
+      .slice(0, 15)
+      .map(n => `### ${n.title}\n${n.content.slice(0, 1500)}`)
+      .join("\n\n---\n\n");
+
+    const promptTemplate = getStoredPrompt("REPORT") || `以下のナレッジ・因果リンク群を分析し、包括的な総合レポートを作成してください。
+
+## 🌐 因果ネットワーク関係一覧
+{causal_links}
+
+## 📄 関連する記事・ノート本文
+{notes_content}
+
+## 指示
+1. 因子間の因果関係（原因と結果）の構造を網羅的に分析し、全体的なメカニズムやトレンドをまとめてください。
+2. 最も影響力の大きい因果ハブ（上流の要因）と、波及効果（下流の結果）を整理してください。
+3. 今後の戦略的な示唆やネクストアクションを提言してください。`;
+
+    const prompt = promptTemplate
+      .replace("{causal_links}", linksText)
+      .replace("{notes_content}", relatedNotesText || "（関連ノート本文なし）");
+
+    return prompt;
+  };
+
+  const handleCopyCausalReportPrompt = async () => {
+    const prompt = generateCausalReportPrompt();
+    if (!prompt) {
+      onToast?.("出力できる因果リンクがありません");
+      return;
+    }
+    const ok = await copyText(prompt);
+    if (ok) onToast?.(`外部AI用 因果レポートプロンプトをコピーしました 📋 (${links.length}件のリンク)`);
+    else onToast?.("コピーに失敗しました");
+  };
+
+  const handleDownloadCausalReportPrompt = () => {
+    const prompt = generateCausalReportPrompt();
+    if (!prompt) {
+      onToast?.("出力できる因果リンクがありません");
+      return;
+    }
+    const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    const filename = `因果レポートプロンプト_${dateStr}.txt`;
+
+    const blob = new Blob(["\uFEFF" + prompt], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    onToast?.(`因果レポートプロンプトをダウンロードしました 📥 (${filename})`);
+  };
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1006,7 +1076,23 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
                     登録されているすべての因果リンク（{links.length}件）の関係（原因 ➔ 結果）をネットワーク構造として可視化します。
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyCausalReportPrompt}
+                    className="px-3 py-1.5 bg-purple-600 hover:bg-purple-500 text-xs text-white rounded-md transition-all shadow-md cursor-pointer flex items-center gap-1.5 font-bold"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>📋 レポートプロンプトをコピー</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadCausalReportPrompt}
+                    className="px-3 py-1.5 bg-[#21262d] hover:bg-[#30363d] text-xs text-gray-200 rounded-md border border-[var(--border2)] transition-colors cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>📥 プロンプトDL (.txt)</span>
+                  </button>
                   <button
                     type="button"
                     onClick={async () => {
