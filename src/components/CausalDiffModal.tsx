@@ -26,6 +26,7 @@ import {
 import CausalLagPanel from "./CausalLagPanel";
 import { MermaidViewer } from "./MermaidViewer";
 import ArticleExportModal from "./ArticleExportModal";
+import CausalMapModal from "./CausalMapModal";
 import { getStoredPrompt } from "./PromptSettingsModal";
 import { getFolderFromKeywords, getFolderFromColumnN } from "../utils/graphDataParser";
 import {
@@ -105,6 +106,7 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
   const [newSource, setNewSource] = useState("");
   const [newTarget, setNewTarget] = useState("");
   const [newReason, setNewReason] = useState("");
+  const [isCausalMapOpen, setIsCausalMapOpen] = useState(false);
 
   const [selectedCausalIds, setSelectedCausalIds] = useState<Set<string>>(() => new Set());
   const [chainDepth, setChainDepth] = useState<number>(2);
@@ -1053,6 +1055,13 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
           className="shrink-0 whitespace-nowrap px-3 py-2 bg-[#238636] hover:bg-[#2ea043] text-white font-semibold text-xs rounded-md transition-colors flex items-center gap-1 cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" /> 手動追加
+        </button>
+        <button
+          onClick={() => setIsCausalMapOpen(true)}
+          className="shrink-0 whitespace-nowrap px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-md transition-all shadow-sm flex items-center gap-1.5 cursor-pointer"
+          title="因果リンクを俯瞰・探索する新画面を開く"
+        >
+          <span>🗺 因果マップ</span>
         </button>
         {hasSample && (
           <button
@@ -2612,6 +2621,16 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
             )}
           </div>
         </div>
+      )}
+
+      {/* CausalMapModal */}
+      {isCausalMapOpen && (
+        <CausalMapModal
+          isOpen={isCausalMapOpen}
+          onClose={() => setIsCausalMapOpen(false)}
+          links={links}
+          notes={notes}
+        />
       )}
 
     </div>
