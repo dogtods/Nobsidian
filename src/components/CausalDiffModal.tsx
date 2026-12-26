@@ -24,6 +24,7 @@ import {
   buildCausalInferencePrompt
 } from "../utils/causalDiffUtils";
 import CausalLagPanel from "./CausalLagPanel";
+import { MermaidViewer } from "./MermaidViewer";
 import ArticleExportModal from "./ArticleExportModal";
 import { getFolderFromKeywords, getFolderFromColumnN } from "../utils/graphDataParser";
 import {
@@ -95,7 +96,7 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
     return DUMMY_CAUSAL_LINKS;
   });
 
-  const [activeTab, setActiveTab] = useState<"all-weeks" | "external" | "lag">("all-weeks");
+  const [activeTab, setActiveTab] = useState<"all-weeks" | "network" | "external" | "lag">("all-weeks");
   const [searchQuery, setSearchQuery] = useState(() => initialFocusTitle || "");
   const [isExtracting, setIsExtracting] = useState(false);
   const [extractStatus, setExtractStatus] = useState("");
@@ -219,6 +220,42 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
     if (!selectedArticleLink) return null;
     return findArticleForLink(selectedArticleLink) || null;
   }, [selectedArticleLink, findArticleForLink]);
+
+  const causalMermaidCode = useMemo(() => {
+    if (!links || links.length === 0) return "flowchart LR\n  NoLinks[因果リンクがありません]";
+    
+    const termToId = new Map<string, string>();
+    let idCounter = 1;
+    const getId = (term: string) => {
+      const trimmed = term.trim();
+      if (!termToId.has(trimmed)) {
+        termToId.set(trimmed, `node_${idCounter++}`);
+      }
+      return termToId.get(trimmed)!;
+    };
+
+    let code = "%%{init: {'theme': 'dark', 'themeVariables': { 'primaryColor': '#1f6feb', 'primaryTextColor': '#ffffff', 'primaryBorderColor': '#ffffff', 'lineColor': '#58a6ff', 'textColor': '#ffffff', 'background': '#0d1117', 'mainBkg': '#0d1117', 'nodeBorder': '#ffffff', 'clusterBkg': '#0d1117', 'edgeLabelBackground':'#0d1117', 'fontSize': '16px' }}}%%\nflowchart LR\n";
+    
+    const sliceLinks = links.slice(0, 60);
+    const edgesAdded = new Set<string>();
+
+    sliceLinks.forEach(l => {
+      if (!l.source || !l.target) return;
+      const sId = getId(l.source);
+      const tId = getId(l.target);
+      const edgeKey = `${sId}->${tId}`;
+      if (edgesAdded.has(edgeKey)) return;
+      edgesAdded.add(edgeKey);
+
+      const safeSource = l.source.replace(/["\n\r]/g, " ");
+      const safeTarget = l.target.replace(/["\n\r]/g, " ");
+      const label = l.reason ? l.reason.replace(/["\n\r]/g, " ").substring(0, 16) : "";
+
+      code += `  ${sId}["${safeSource}"] -->|${label}| ${tId}["${safeTarget}"]\n`;
+    });
+
+    return code;
+  }, [links]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -925,6 +962,7 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
         >
           {([
             ["all-weeks", `📅 週次推移一覧 (${folderCoverageStats.covered}/${folderCoverageStats.total}フォルダ・${links.length}件)`, "bg-[#388bfd33] text-[#58a6ff] border border-[#388bfd55]"],
+            ["network", `🌐 因果ネットワーク図`, "bg-emerald-500/20 text-emerald-300 border border-emerald-500/50"],
             ["external", `🔌 外部AI連携${folderCoverageStats.uncovered > 0 ? ` (未対応${folderCoverageStats.uncovered})` : ""}`, "bg-amber-500/20 text-amber-300 border border-amber-500/50"],
             ["lag", "📈 ラグ相関", "bg-purple-500/20 text-purple-300 border border-purple-500/50"]
           ] as const).map(([key, label, activeCls]) => (
@@ -954,7 +992,98 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
       {/* Main Content Area */}
       <div className="flex-1 overflow-y-auto p-3 sm:p-6 space-y-6">
 
+        {/* Tab Network: Causal Network Graph */}
+        {activeTab === "network" && (
+          <div className="space-y-6 max-w-4xl mx-auto">
+            <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+                <div>
+                  <h3 className="text-sm font-bold text-emerald-300 flex items-center gap-2">
+                    <FolderTree className="w-4 h-4 text-emerald-400" />
+                    <span>因果関係ネットワーク図（Causal Network Graph）</span>
+                  </h3>
+                  <p className="text-xs text-[var(--muted)] mt-1">
+                    登録されているすべての因果リンク（{links.length}件）の関係（原因 ➔ 結果）をネットワーク構造として可視化します。
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyText(causalMermaidCode);
+                      if (ok) onToast?.("Mermaidネットワーク図のコードをコピーしました！");
+                      else onToast?.("コピーに失敗しました");
+                    }}
+                    className="px-3 py-1.5 bg-[#21262d] hover:bg-[#30363d] text-xs text-gray-200 rounded-md border border-[var(--border2)] transition-colors cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-blue-400" />
+                    <span>コードをコピー</span>
+                  </button>
+                </div>
+              </div>
 
+              {/* Network Stats Cards */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                <div className="bg-[#161b22] rounded-lg p-2.5 border border-[var(--border2)]">
+                  <div className="text-[10px] text-[var(--muted)]">総因果リンク数</div>
+                  <div className="text-sm font-bold text-emerald-400">{links.length}件</div>
+                </div>
+                <div className="bg-[#161b22] rounded-lg p-2.5 border border-[var(--border2)]">
+                  <div className="text-[10px] text-[var(--muted)]">ユニーク原因ノード</div>
+                  <div className="text-sm font-bold text-blue-400">
+                    {new Set(links.map(l => l.source.trim())).size}語
+                  </div>
+                </div>
+                <div className="bg-[#161b22] rounded-lg p-2.5 border border-[var(--border2)]">
+                  <div className="text-[10px] text-[var(--muted)]">ユニーク結果ノード</div>
+                  <div className="text-sm font-bold text-purple-400">
+                    {new Set(links.map(l => l.target.trim())).size}語
+                  </div>
+                </div>
+                <div className="bg-[#161b22] rounded-lg p-2.5 border border-[var(--border2)]">
+                  <div className="text-[10px] text-[var(--muted)]">カバーフォルダ数</div>
+                  <div className="text-sm font-bold text-amber-400">{folderCoverageStats.covered} フォルダ</div>
+                </div>
+              </div>
+
+              {/* Mermaid Viewer */}
+              <div className="bg-[#0d1117] border border-[var(--border2)] rounded-xl p-4">
+                <div className="text-xs font-bold text-[var(--bright)] mb-2 flex items-center gap-1.5">
+                  <span>✦ インタラクティブ因果ネットワーク図</span>
+                </div>
+                {links.length === 0 ? (
+                  <div className="text-xs text-[var(--muted)] py-12 text-center">
+                    因果リンクが登録されていません。「外部AI連携」タブなどで因果関係を取り込んでください。
+                  </div>
+                ) : (
+                  <MermaidViewer code={causalMermaidCode} />
+                )}
+              </div>
+
+              {/* Top Causal Hubs List */}
+              <div className="space-y-2 pt-2">
+                <div className="text-xs font-bold text-[var(--bright)]">🔗 主要な因果ハブ（影響力の大きい因子）</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  {(() => {
+                    const sourceCounts = new Map<string, number>();
+                    links.forEach(l => {
+                      if (l.source) sourceCounts.set(l.source, (sourceCounts.get(l.source) || 0) + 1);
+                    });
+                    const topSources = Array.from(sourceCounts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6);
+                    return topSources.map(([term, count]) => (
+                      <div key={term} className="bg-[#161b22] border border-[var(--border2)] rounded-lg p-2.5 flex items-center justify-between">
+                        <span className="font-bold text-emerald-300 truncate">原因因子: {term}</span>
+                        <span className="text-[10px] bg-emerald-950/50 text-emerald-300 px-2 py-0.5 rounded border border-emerald-500/30 shrink-0">
+                          {count}件の後続に影響
+                        </span>
+                      </div>
+                    ));
+                  })()}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Tab 2: All Weeks Timeline (週次推移一覧 - フォルダ別、デフォルトで畳み込み) */}
         {activeTab === "all-weeks" && (
