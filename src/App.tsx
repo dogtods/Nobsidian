@@ -3855,13 +3855,14 @@ const renderMarkdownToElements = (contentStr: string) => {
         extraInstructions += `\n\n## 🌟 3行の核心 ＋ 1枚のMermaid図（デイリーダイジェスト形式）\n- 以下の構成を含むダイジェスト解説を作成してください：\n  1. 【3行の核心】: 記事の本質的メッセージを3行の箇条書きでシャープに要約。\n  2. 【1枚のMermaid図解】: 全体を俯瞰する完全なMermaid図（theme init行付き）。`;
       }
       if (taskGoogleSlides) {
-        extraInstructions += `\n\n## 📊 Googleスライド用プレゼン構成（スライド別レイアウト）
-- 記事の内容を基に、Googleスライドやプレゼンテーションでそのまま利用できるスライド別構成（Slide Deck）としてまとめてください：
-  - [スライド1] 表題・メインテーマ・サブタイトル
-  - [スライド2] 3行の核心（ワンライナー3選）
-  - [スライド3] 本文の構造・因果関係を示すMermaid図解（theme init行付き）
-  - [スライド4] キーファクトと詳細解説
-  - [最終スライド] まとめ・今後の展望`;
+        extraInstructions += `\n\n## 📊 Googleスライド用構成（1枚完結スライド）
+- 記事の内容を、Googleスライド「1枚」で誰が見ても一目で理解できるようにまとめた1枚完結スライド構成（1-Slide Executive Summary）として出力してください。複数枚のスライドに分けず、1枚のスライドとしてレイアウトしてください：
+  1. 【スライドタイトル（最重要）】その一日を象徴・総括する「その一日をまとめるひと言（シャープなワンフレーズ見出し）」にしてください。サブタイトルにはその背景・結論を補足する1文を添えてください。
+  2. 【3分割ボディレイアウト】
+     - [左ブロック: 背景・課題] なぜこの事象が起きているのか（要点箇条書き2〜3点）
+     - [中央ブロック: メカニズム図解(Mermaid)] 因果関係やプロセスの流れを示すコンパクトなMermaid図（theme init行付き）
+     - [右ブロック: キーファクト・今後の影響] 主要な数値・決定事項・次の展開（要点箇条書き2〜3点）
+  3. 【スピーカーノート】: このスライド1枚を投影してプレゼン・説明する際の簡潔なトークスクリプト（30秒〜1分）。`;
       }
       if (taskStructure) {
         extraInstructions += `\n\n## 3. 構造化図解（Mermaid）\n- 本文の比較・時系列・因果関係を示すMermaid図（flowchart または timeline）を作成してください。`;
@@ -3970,7 +3971,7 @@ const renderMarkdownToElements = (contentStr: string) => {
     } = options;
     const optimizeEnabled = localStorage.getItem("cn_optimize_api_tokens") !== "false";
 
-    // フォルダ内の全記事（ID、タイトル、要約、本文）。記事は省略・切り詰めをしないこと。
+    // フォルダ内の全記事（ID、タイトル、要約、本文）。記事は省略・切り詰めをしない。
     let notesText = "";
     targetNotesList.forEach((activeNote, idx) => {
       const dateStr = activeNote.dateStr ? ` (日付: ${activeNote.dateStr})` : "";
@@ -3978,72 +3979,6 @@ const renderMarkdownToElements = (contentStr: string) => {
       const summaryPart = activeNote.summary ? `要約:\n${activeNote.summary}\n` : "";
       notesText += `\n---\n[記事${idx + 1}] ID: ${activeNote.id}\nタイトル: ${activeNote.title}${dateStr}\nフォルダ: ${folder}\n${summaryPart}本文:\n"""\n${activeNote.content}\n"""\n`;
     });
-
-    // 1. 純粋なJSONスクリーニングタスク（深掘り判定のみ）
-    const isPureJsonTask = taskDeepDiveScreening && !taskNewsDraft && !taskGoogleSlides && !taskStructure && !taskBacklink;
-
-    if (isPureJsonTask) {
-      const instructionsText = `以下の記事すべてについて、次を判定してください。
-・selectionContext：なぜ取り上げられたか（選定理由・背景）
-・priority：深掘り優先度（high / medium / low）
-記事本文にない事実は補わず、推測は「推定」と明記してください。
-全記事を漏れなく、次のJSON配列のみで出力してください。`;
-
-      const jsonSample = `  {\n    "id": "記事のID",\n    "title": "記事のタイトル",\n    "selectionContext": "なぜ取り上げられたか（選定理由・背景）",\n    "priority": "high / medium / low"\n  }`;
-
-      const prompt = `あなたはナレッジベース管理AIです。以下の指示に従ってJSON配列のみを出力してください。
-
-【指示】
-${instructionsText}
-
-【出力形式】
-\`\`\`json
-[
-${jsonSample}
-]
-\`\`\`
-
-========================================
-
-【対象のメモ一覧】
-${notesText}`;
-
-      return prompt.trim();
-    }
-
-    // 2. 複数選択またはニュース原稿・スライド・構造化・バックリンクを含むモード（プロンプトを上に、記事を下に配置）
-    let instructions = "";
-    if (taskNewsDraft) {
-      instructions += `\n- 【ニュース原稿・解説記事の作成】フォルダ内の記事群を横断的に要約・統合し、リード・全体トレンド・各記事の要点解説・記事間の考察・今後の見通しを網羅した1本のニュース原稿を作成してください。`;
-    }
-    if (taskGoogleSlides) {
-      instructions += `\n- 【Googleスライド用構成】スライド別レイアウト（スライド1: タイトル、スライド2: 全体概要、スライド3: 全体図解、スライド4〜: 各記事解説）で構成してください。`;
-    }
-    if (taskStructure) {
-      instructions += `\n- 【構造化図解（Mermaid）】記事群の相互関係・因果関係や時系列推移を完全なMermaid記法の図として出力してください。`;
-    }
-    if (taskBacklink) {
-      instructions += `\n- 【バックリンク提案】既存ノートのタイトル一覧から関連する記事を探索し、[[記事タイトル]] 形式で自然にリンクしてください。`;
-    }
-    if (taskDeepDiveScreening) {
-      instructions += `\n- 【深掘り判定】以下の記事すべてについて、次を判定してください。
-  ・selectionContext：なぜ取り上げられたか（選定理由・背景）
-  ・priority：深掘り優先度（high / medium / low）
-  記事本文にない事実は補わず、推測は「推定」と明記してください。`;
-    }
-
-    let jsonAppendix = "";
-    if (taskDeepDiveScreening) {
-      const jsonSnippet = `  {\n    "id": "記事のID",\n    "title": "記事のタイトル",\n    "selectionContext": "なぜ取り上げられたか（選定理由・背景）",\n    "priority": "high / medium / low"\n  }`;
-
-      jsonAppendix = `\n\n## 【付録：システム連携用JSON配列】
-- アプリへの反映・個別メタデータ保存用として、以下のJSON配列ブロックを出力してください（※「JSONのみ」ではなく、上記の指示文・原稿の後に付録として配置します）：
-\`\`\`json
-[
-${jsonSnippet}
-]
-\`\`\``;
-    }
 
     let existingTitlesSection = "";
     if (taskBacklink) {
@@ -4063,12 +3998,109 @@ ${jsonSnippet}
       existingTitlesSection = `\n\n【既存ノートのタイトル一覧（バックリンク・関連チェック用）】\n"""\n${existingTitles}\n"""`;
     }
 
+    // 1. 純粋なJSON抽出・分析タスク（ニュース原稿やスライドの作成指示がない場合）
+    // 以前の出力形式（外部AIにJSON配列を出力させてアプリに別途読み込ませる形式）を完全維持
+    if (!taskNewsDraft && !taskGoogleSlides) {
+      const jsonFields: string[] = [];
+      const instructions: string[] = [];
+
+      jsonFields.push(`    "id": "対象ノートのID"`);
+      jsonFields.push(`    "title": "記事のタイトル"`);
+
+      if (taskBacklink) {
+        jsonFields.push(`    "related_notes": ["既存ノートタイトル1", "既存ノートタイトル2"]`);
+        instructions.push(`- related_notesは既存ノートの中から関連するもの・テーマが著しく類似するもの・相互に補完しあうナレッジを抽出してください（なければ空配列 []）。`);
+        instructions.push(`- 既存ノートの持つタグ（フォルダ）やキーワード情報を手がかりに、テーマの潜在的なつながりを的確に捉え、リンク判定の抜け漏れがないようにしてください。`);
+      }
+
+      if (taskStructure) {
+        jsonFields.push(`    "visual_structure": "該当ノートの比較・時系列・因果関係を示すMermaidコードと簡単な説明文。該当情報がなければ空文字"`);
+        instructions.push(`- visual_structureには、「比較できるもの」「時系列で変化したもの」「因果関係があるもの」「情報の階層構造」をMermaid記法の図として出力してください（目的は要約の網羅性ではなく、理解コストの削減）。`);
+        instructions.push(`- 【重要】Mermaid出力ルール: 必ず \`\`\`mermaid [コード] \`\`\` の形式で出力し、コードブロック先頭に必ず次のinit行を挿入してください: %%{init: {'theme': 'dark', 'themeVariables': { 'primaryColor': '#1f6feb', 'primaryTextColor': '#ffffff', 'primaryBorderColor': '#ffffff', 'lineColor': '#58a6ff', 'textColor': '#ffffff', 'background': '#0d1117', 'mainBkg': '#0d1117', 'nodeBorder': '#ffffff', 'clusterBkg': '#0d1117', 'edgeLabelBackground':'#0d1117', 'fontSize': '16px' }}}%%`);
+      }
+
+      if (taskDeepDiveScreening) {
+        jsonFields.push(`    "selectionContext": "なぜ取り上げられたか（選定理由・背景）"`);
+        jsonFields.push(`    "priority": "high / medium / low"`);
+        instructions.push(`- selectionContextには、なぜこの記事が取り上げられたか（選定理由・背景）を評価・記述してください。記事本文にない事実は補わず、推測は「推定」と明記してください。`);
+        instructions.push(`- priorityには、深掘り優先度として "high"、"medium"、"low" のいずれかを指定してください。`);
+      }
+
+      const prompt = `あなたはナレッジベース管理AIです。以下の【対象のメモ一覧】を読み込み、指定された【指示】と【出力形式】に従って、各ノートごとに分析結果を含むJSON配列を出力してください。
+外部AIに読み込ませた際にプロンプト部分を見逃さないよう、プロンプト指示文を上部に配置しています。
+
+【指示】
+${taskBacklink ? "- 上記の【対象のメモ一覧】と、下記の【既存ノートのタイトル一覧】を必ず最後まで読み込んでから処理を開始してください。\n" : ""}${instructions.join("\n")}
+- JSON配列のみを返すこと。マークダウンのコードブロック外や前後にテキストによる解説・挨拶は一切出力しないでください。全記事を漏れなく出力してください。
+
+【出力形式】
+必ず以下のJSON配列形式のみで返してください。
+\`\`\`json
+[
+  {
+${jsonFields.join(",\n")}
+  }
+]
+\`\`\`${existingTitlesSection}
+
+========================================
+
+【対象のメモ一覧（全記事・省略なし）】
+${notesText}`;
+
+      return prompt.trim();
+    }
+
+    // 2. ニュース原稿・スライド構成作成モード（文章作成が主目的で、必要に応じてJSONを付録とするモード）
+    let instructions = "";
+    if (taskNewsDraft) {
+      instructions += `\n- 【ニュース原稿・解説記事の作成】フォルダ内の記事群を横断的に要約・統合し、リード・全体トレンド・各記事の要点解説・記事間の考察・今後の見通しを網羅した1本のニュース原稿を作成してください。`;
+    }
+    if (taskGoogleSlides) {
+      instructions += `\n- 【Googleスライド用構成（1枚完結スライド）】フォルダ内の記事群全体を、Googleスライド「1枚」で誰が見ても一目で把握できる1枚完結スライド構成（1-Slide Executive Summary）として出力してください。複数枚のスライドに分けず、1枚のスライドとしてレイアウトしてください：
+  1. 【スライド表題（最重要）】その一日（または対象期間）の動向を端的に凝縮した「その一日をまとめるひと言（インパクトのあるワンフレーズ見出し）」にしてください。サブタイトルにはその結論を補足する1文を添えてください。
+  2. 【3分割ボディレイアウト】
+     - [左ブロック: 背景と全体トレンド] フォルダ内記事群に共通する背景・課題（要点箇条書き3点以内）
+     - [中央ブロック: 構造・因果・全体相関図(Mermaid)] 記事間のつながりや市場の動きを示す1枚のMermaid図（theme init行付き）
+     - [右ブロック: 各記事の要点と今後の見通し] 主要ファクト、注目すべきインパクト、ネクストアクション（要点箇条書き3点以内）
+  3. 【スピーカーノート】この1枚スライドを使って全体をプレゼン・説明するための簡潔なトークスクリプト。`;
+    }
+    if (taskStructure) {
+      instructions += `\n- 【構造化図解（Mermaid）】記事群の相互関係・因果関係や時系列推移を完全なMermaid記法の図として出力してください。`;
+    }
+    if (taskBacklink) {
+      instructions += `\n- 【バックリンク提案】既存ノートのタイトル一覧から関連する記事を探索し、[[記事タイトル]] 形式で自然に言及してください。`;
+    }
+    if (taskDeepDiveScreening) {
+      instructions += `\n- 【深掘り判定】各記事について、選定背景（selectionContext）と深掘り優先度（priority: high / medium / low）を判定してください。`;
+    }
+
+    let jsonAppendix = "";
+    if (taskDeepDiveScreening || taskBacklink || taskStructure) {
+      const appendixFields: string[] = [`    "id": "記事のID"`];
+      if (taskBacklink) appendixFields.push(`    "related_notes": ["既存ノートタイトル1", "既存ノートタイトル2"]`);
+      if (taskStructure) appendixFields.push(`    "visual_structure": "該当ノートのMermaid図解コード"`);
+      if (taskDeepDiveScreening) {
+        appendixFields.push(`    "selectionContext": "なぜ取り上げられたか（選定理由・背景）"`);
+        appendixFields.push(`    "priority": "high / medium / low"`);
+      }
+
+      jsonAppendix = `\n\n## 【付録：システム連携用JSON配列】
+- アプリへの反映・個別メタデータ保存用として、原稿の末尾に以下のJSON配列ブロックを出力してください：
+\`\`\`json
+[
+  {
+${appendixFields.join(",\n")}
+  }
+]
+\`\`\``;
+    }
+
     const fullPrompt = `以下のフォルダ「${targetName}」（全 ${targetNotesList.length} 件）の記事群を対象に、指定されたタスクを実行してください。
 
 【指示】
 ${instructions}
-${jsonAppendix}
-${existingTitlesSection}
+${jsonAppendix}${existingTitlesSection}
 
 ========================================
 
@@ -4130,36 +4162,35 @@ ${notesText}`;
               }
             }
             
-            if (resultItem.deep_dive) {
-              const p = resultItem.deep_dive.priority;
-              const ctx = resultItem.deep_dive.selectionContext;
-              if (p && ["high", "medium", "low"].includes(p)) {
-                newDeepDivePriorityMap[resultItem.id] = p;
-                const existingDec = getStoredDecisions().find(d => d.articleId === resultItem.id);
-                saveStoredDecision({
-                  analysisId: existingDec?.analysisId || (Math.random().toString(36).substring(2, 9) + Date.now().toString(36)),
-                  articleId: resultItem.id,
-                  articleTitle: current.title,
-                  articleUrl: current.sourceUrl || "",
-                  publishedDate: current.dateStr || "",
-                  registeredDate: existingDec?.registeredDate || formatDateStr(Date.now()),
-                  existingSummary: current.content || "",
-                  keywords: current.keywords || "",
-                  marketTrendSummary: existingDec?.marketTrendSummary || "",
-                  selectionContext: ctx || existingDec?.selectionContext || "",
-                  coreClaim: existingDec?.coreClaim || "",
-                  articleType: existingDec?.articleType || "ニュース・速報",
-                  currentStage: existingDec?.currentStage || "企画・構想",
-                  importanceEval: existingDec?.importanceEval || "",
-                  currentFeasibility: existingDec?.currentFeasibility || "",
-                  priority: p,
-                  reasonForDeepDive: existingDec?.reasonForDeepDive || "",
-                  reasonForSkipping: existingDec?.reasonForSkipping || "",
-                  missingInformation: existingDec?.missingInformation || "",
-                  recommendedIssues: existingDec?.recommendedIssues || [],
-                  ...existingDec
-                });
-              }
+            // ネストされた deep_dive、またはフラットな priority / selectionContext の両方に対応
+            const p = resultItem.deep_dive?.priority || resultItem.priority;
+            const ctx = resultItem.deep_dive?.selectionContext || resultItem.selectionContext;
+            if (p && ["high", "medium", "low"].includes(p)) {
+              newDeepDivePriorityMap[resultItem.id] = p;
+              const existingDec = getStoredDecisions().find(d => d.articleId === resultItem.id);
+              saveStoredDecision({
+                analysisId: existingDec?.analysisId || (Math.random().toString(36).substring(2, 9) + Date.now().toString(36)),
+                articleId: resultItem.id,
+                articleTitle: current.title,
+                articleUrl: current.sourceUrl || "",
+                publishedDate: current.dateStr || "",
+                registeredDate: existingDec?.registeredDate || formatDateStr(Date.now()),
+                existingSummary: current.content || "",
+                keywords: current.keywords || "",
+                marketTrendSummary: existingDec?.marketTrendSummary || "",
+                selectionContext: ctx || existingDec?.selectionContext || "",
+                coreClaim: existingDec?.coreClaim || "",
+                articleType: existingDec?.articleType || "ニュース・速報",
+                currentStage: existingDec?.currentStage || "企画・構想",
+                importanceEval: existingDec?.importanceEval || "",
+                currentFeasibility: existingDec?.currentFeasibility || "",
+                priority: p,
+                reasonForDeepDive: existingDec?.reasonForDeepDive || "",
+                reasonForSkipping: existingDec?.reasonForSkipping || "",
+                missingInformation: existingDec?.missingInformation || "",
+                recommendedIssues: existingDec?.recommendedIssues || [],
+                ...existingDec
+              });
             }
             
             // D列には [folder:〇〇] や長いキーワード群を書き込まず、シンプルなフォルダ名だけを維持
@@ -4302,7 +4333,7 @@ ${notesText}`;
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      const prefix = options.taskNewsDraft ? "NewsDraft_Prompt_" : "Prompt_AI_Analysis_";
+      const prefix = options.taskNewsDraft ? "NewsDraft_Prompt_" : (options.taskGoogleSlides ? "Slide_1Page_Prompt_" : "Prompt_AI_Analysis_");
       a.download = `${prefix}${active.title.replace(/[\\/:*?"<>|]/g, "_").substring(0, 30)}.txt`;
       document.body.appendChild(a);
       a.click();
@@ -4329,7 +4360,7 @@ ${notesText}`;
       const a = document.createElement('a');
       a.href = url;
       const safeFolderName = target.folderName.replace(/[\\/:*?"<>|]/g, "_");
-      const prefix = options.taskNewsDraft ? "NewsDraft_Prompt_" : "Bulk_Prompt_";
+      const prefix = options.taskNewsDraft ? "NewsDraft_Prompt_" : (options.taskGoogleSlides ? "Slide_1Page_Prompt_" : "Bulk_Prompt_");
       a.download = `${prefix}${safeFolderName}.txt`;
       document.body.appendChild(a);
       a.click();
@@ -4356,7 +4387,7 @@ ${notesText}`;
       const a = document.createElement('a');
       a.href = url;
       const safeMajorName = target.majorName.replace(/[\\/:*?"<>|]/g, "_");
-      const prefix = options.taskNewsDraft ? "NewsDraft_Prompt_Major_" : "Bulk_Prompt_Major_";
+      const prefix = options.taskNewsDraft ? "NewsDraft_Prompt_Major_" : (options.taskGoogleSlides ? "Slide_1Page_Prompt_Major_" : "Bulk_Prompt_Major_");
       a.download = `${prefix}${safeMajorName}.txt`;
       document.body.appendChild(a);
       a.click();
@@ -9638,6 +9669,14 @@ ${notesText}`;
                   <Plus className="w-3.5 h-3.5" /> 新規ノート作成
                 </button>
                 <button
+                  onClick={() => setIsExternalPasteOpen(true)}
+                  className="p-2 px-3 border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 text-xs rounded-lg hover:bg-emerald-500/20 cursor-pointer flex items-center gap-1.5 font-semibold transition"
+                  title="外部AI（ChatGPT等）で出力されたJSON配列を貼り付けて一括反映"
+                >
+                  <Clipboard className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">結果の適用 (JSON)</span>
+                </button>
+                <button
                   onClick={() => setIsImportOpen(true)}
                   className="p-2 border border-[#30363d] bg-[#161b22] text-xs rounded-lg hover:bg-[#30363d] cursor-pointer text-white"
                   title="外部取り込み"
@@ -10483,10 +10522,10 @@ ${notesText}`;
               </button>
             </div>
             <div className="p-4 flex flex-col gap-3">
-              <p className="text-xs text-[var(--subtle)]">外部AI（ChatGPTなど）が生成したJSONをここに貼り付けてください。<br /><span className="text-[10px] text-gray-400">※ 単一ノート用、または一括更新用のJSON配列のどちらでも適用可能です。</span></p>
+              <p className="text-xs text-[var(--subtle)]">外部AI（ChatGPTなど）が生成したJSONをここに貼り付けて「適用する」を押してください。<br /><span className="text-[10px] text-gray-400">※ 深掘り判定（priority / selectionContext）、バックリンク（related_notes）、図解（visual_structure）の全項目に自動対応しています。</span></p>
               <textarea
                 className="w-full h-64 p-3 font-mono text-xs bg-[var(--bg)] border border-[var(--border2)] rounded text-[var(--text)] outline-none focus:border-[var(--purple)]"
-                placeholder={'{\n  "keywords": [...],\n  "summary": "...",\n  "related_notes": [...]\n}\n\n// または配列\n[\n  { "id": "...", ... }\n]'}
+                placeholder={'[\n  {\n    "id": "記事のID",\n    "title": "記事のタイトル",\n    "selectionContext": "なぜ取り上げられたか（選定理由・背景）",\n    "priority": "high",\n    "related_notes": ["関連ノート1"]\n  }\n]'}
                 value={externalPasteText}
                 onChange={(e) => setExternalPasteText(e.target.value)}
               />

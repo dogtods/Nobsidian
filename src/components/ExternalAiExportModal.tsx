@@ -153,9 +153,9 @@ export default function ExternalAiExportModal({
                 onChange={(e) => setTaskGoogleSlides(e.target.checked)}
               />
               <div className="flex-1">
-                <span className="text-xs font-bold text-blue-300 block">📊 Googleスライド用構成（スライド別レイアウト出力）</span>
+                <span className="text-xs font-bold text-blue-300 block">📊 Googleスライド用構成（1枚完結スライド）</span>
                 <span className="text-[10px] text-[var(--subtle)] mt-0.5 block">
-                  「スライド1: タイトル」「スライド2: 全体概要」「スライド3: 全体図解(Mermaid)」「スライド4〜: 各記事の解説」といったスライド別構成のプロンプトを出力します。
+                  複数枚に分けず、Googleスライド「1枚」で誰が見ても一目でわかる構成（題名: その一日をまとめるひと言、背景・図解・影響の3ブロック、スピーカーノート）を出力します。
                 </span>
               </div>
             </label>
