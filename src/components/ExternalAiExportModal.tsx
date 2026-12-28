@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Download, Newspaper, Sparkles } from "lucide-react";
+import { Copy, Download, Newspaper, Sparkles } from "lucide-react";
 
 interface ExternalAiExportModalProps {
   isOpen: boolean;
@@ -11,6 +11,7 @@ interface ExternalAiExportModalProps {
     taskNewsDraft?: boolean;
     taskDeepDiveScreening?: boolean;
     taskGoogleSlides?: boolean;
+    copyOnly?: boolean;
   }) => void;
   onDownloadTextOnly?: () => void;
   isBulk?: boolean;
@@ -183,23 +184,40 @@ export default function ExternalAiExportModal({
         </div>
 
         {/* Footer */}
-        <div className="flex gap-2 justify-end border-t border-[var(--border2)] pt-3 mt-1">
-          <button
-            type="button"
-            className="text-xs text-[var(--subtle)] border border-[var(--border2)] hover:bg-[var(--border)] p-2 px-4 rounded-md cursor-pointer font-medium transition-colors"
-            onClick={onClose}
-          >
-            キャンセル
-          </button>
-          <button
-            type="button"
-            className="text-xs p-2 px-5 rounded-md font-bold bg-[#2ea043] hover:bg-[#34b64c] text-white cursor-pointer transition-all shadow-md active:scale-95 flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-            disabled={!isAnySelected}
-            onClick={() => onExport({ includeAll, taskBacklink, taskStructure, taskNewsDraft, taskDeepDiveScreening, taskGoogleSlides })}
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>プロンプトをダウンロード (.txt)</span>
-          </button>
+        <div className="flex flex-col gap-2 border-t border-[var(--border2)] pt-3 mt-1">
+          {!isAnySelected && (
+            <p className="text-[11px] text-amber-400/90 text-right">
+              ※ 出力するAIタスクを上記から1つ以上チェックしてください
+            </p>
+          )}
+          <div className="flex gap-2 justify-end items-center">
+            <button
+              type="button"
+              className="text-xs text-[var(--subtle)] border border-[var(--border2)] hover:bg-[var(--border)] p-2 px-3 rounded-md cursor-pointer font-medium transition-colors"
+              onClick={onClose}
+            >
+              キャンセル
+            </button>
+            <button
+              type="button"
+              className="text-xs p-2 px-3 rounded-md font-medium border border-[var(--border2)] bg-[#21262d] hover:bg-[#30363d] text-gray-200 cursor-pointer transition-all active:scale-95 flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+              disabled={!isAnySelected}
+              onClick={() => onExport({ includeAll, taskBacklink, taskStructure, taskNewsDraft, taskDeepDiveScreening, taskGoogleSlides, copyOnly: true })}
+              title="プロンプトをクリップボードにコピーします"
+            >
+              <Copy className="w-3.5 h-3.5 text-gray-400" />
+              <span>クリップボードにコピー</span>
+            </button>
+            <button
+              type="button"
+              className="text-xs p-2 px-4 rounded-md font-bold bg-[#2ea043] hover:bg-[#34b64c] text-white cursor-pointer transition-all shadow-md active:scale-95 flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+              disabled={!isAnySelected}
+              onClick={() => onExport({ includeAll, taskBacklink, taskStructure, taskNewsDraft, taskDeepDiveScreening, taskGoogleSlides, copyOnly: false })}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>プロンプトをダウンロード (.txt)</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

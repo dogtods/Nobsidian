@@ -3624,13 +3624,26 @@ const renderMarkdownToElements = (contentStr: string) => {
 
   // Downloader
   const downloadBlob = (content: string, filename: string, mime: string) => {
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      // Revoke the object URL after a delay so large files have time to be read
+      setTimeout(() => {
+        try {
+          if (document.body.contains(a)) document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+        } catch {}
+      }, 60000);
+    } catch (err) {
+      console.error("downloadBlob error:", err);
+      toast("ダウンロードに失敗しました");
+    }
   };
 
   const downloadSingleMarkdown = () => {
@@ -3791,7 +3804,8 @@ const renderMarkdownToElements = (contentStr: string) => {
     const maxCandidatesLimit = parseInt(localStorage.getItem("cn_max_candidates_limit") || "20", 10);
     const maxContentLength = parseInt(localStorage.getItem("cn_max_content_length") || "2500", 10);
 
-    const compressedContent = compressContent(activeNote.content, maxContentLength);
+    const rawBody = (activeNote.content || activeNote.rawContent || activeNote.columnJ || activeNote.summary || "");
+    const compressedContent = compressContent(rawBody, maxContentLength);
 
     // 類似度に基づく事前フィルタリング
     const getTokens = (text: string) => {
@@ -3808,7 +3822,7 @@ const renderMarkdownToElements = (contentStr: string) => {
     const scoredNotes = notes
       .filter(n => n.id !== activeNote.id)
       .map(n => {
-        const isMentioned = activeNote.content.toLowerCase().includes(n.title.toLowerCase());
+        const isMentioned = rawBody.toLowerCase().includes(n.title.toLowerCase());
         
         let score = 0;
         if (isMentioned) {
@@ -3977,7 +3991,8 @@ const renderMarkdownToElements = (contentStr: string) => {
       const dateStr = activeNote.dateStr ? ` (日付: ${activeNote.dateStr})` : "";
       const folder = getFolder(activeNote);
       const summaryPart = activeNote.summary ? `要約:\n${activeNote.summary}\n` : "";
-      notesText += `\n---\n[記事${idx + 1}] ID: ${activeNote.id}\nタイトル: ${activeNote.title}${dateStr}\nフォルダ: ${folder}\n${summaryPart}本文:\n"""\n${activeNote.content}\n"""\n`;
+      const body = String(activeNote.content || activeNote.rawContent || activeNote.columnJ || activeNote.summary || "（本文なし）").trim();
+      notesText += `\n---\n[記事${idx + 1}] ID: ${activeNote.id}\nタイトル: ${activeNote.title || "無題"}${dateStr}\nフォルダ: ${folder}\n${summaryPart}本文:\n"""\n${body}\n"""\n`;
     });
 
     let existingTitlesSection = "";
@@ -4247,7 +4262,6 @@ ${notesText}`;
   const copyAIPromptForExternal = () => {
     const active = getActiveNote();
     if (!active) return toast("ノートを選択してください");
-    if (active.content.trim().length < 15) return toast("内容が短すぎます");
     setExternalExportTarget({ type: 'single' });
   };
 
@@ -4273,7 +4287,7 @@ ${notesText}`;
       const title = String(n.title || "無題").trim();
       const dateStr = n.dateStr || "";
       const summary = String(n.summary || "").trim();
-      const body = String(n.content || n.rawContent || "").trim();
+      const body = String(n.content || n.rawContent || n.columnJ || "").trim();
       const url = n.sourceUrl || "";
 
       content += `[${idx + 1}] タイトル: ${title}\n`;
@@ -4286,19 +4300,12 @@ ${notesText}`;
       content += "\n--------------------------------------------------\n\n";
     });
 
-    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    const safeName = folderName.replace(/[\/\?%*:|"<>]/g, "_");
-    a.href = url;
-    a.download = `folder_notes_${safeName}_${new Date().toISOString().slice(0, 10)}.txt`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    const safeName = (folderName || "folder").replace(/[\/\?%*:|"<>|\r\n\t]/g, "_").substring(0, 40);
+    downloadBlob(content, `folder_notes_${safeName}_${new Date().toISOString().slice(0, 10)}.txt`, "text/plain;charset=utf-8");
     toast(`フォルダ「${folderName}」の要約・本文 (${folderNotes.length}件) をテキストファイルでダウンロードしました！`);
   };
 
-    const copyAIPromptForMajor = (majorName: string) => {
+  const copyAIPromptForMajor = (majorName: string) => {
     const majorNotes = notes.filter(n => parseCategory(getFolder(n)).major === majorName);
     if (majorNotes.length === 0) return toast("ノートがありません");
     setExternalExportTarget({ type: 'major', majorName });
@@ -4311,6 +4318,7 @@ ${notesText}`;
     taskNewsDraft?: boolean;
     taskDeepDiveScreening?: boolean;
     taskGoogleSlides?: boolean;
+    copyOnly?: boolean;
   }) => {
     const target = externalExportTarget;
     setExternalExportTarget(null);
@@ -4328,22 +4336,20 @@ ${notesText}`;
         taskDeepDiveScreening: options.taskDeepDiveScreening,
         taskGoogleSlides: options.taskGoogleSlides,
       });
+
+      if (options.copyOnly) {
+        await copyToClipboard(prompt, "プロンプトをクリップボードにコピーしました 📋");
+        return;
+      }
       
-      const blob = new Blob([prompt], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
+      const safeTitle = (active.title || "note").replace(/[\\/:*?"<>|\r\n\t]/g, "_").substring(0, 40).trim() || "note";
       const prefix = options.taskNewsDraft ? "NewsDraft_Prompt_" : (options.taskGoogleSlides ? "Slide_1Page_Prompt_" : "Prompt_AI_Analysis_");
-      a.download = `${prefix}${active.title.replace(/[\\/:*?"<>|]/g, "_").substring(0, 30)}.txt`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      downloadBlob(prompt, `${prefix}${safeTitle}.txt`, "text/plain;charset=utf-8");
 
       toast("プロンプトをテキストファイルとしてダウンロードしました ✦");
     } else if (target.type === 'folder') {
-      const folderNotes = notes.filter(n => getFolder(n) === target.folderName && n.content.trim().length >= 15);
-      if (folderNotes.length === 0) return toast("出力できるノートがありません（内容が短すぎます）");
+      const folderNotes = notes.filter(n => getFolder(n) === target.folderName);
+      if (folderNotes.length === 0) return toast(`フォルダ「${target.folderName}」にノートがありません`);
 
       const prompt = buildBulkAnalysisPrompt(folderNotes, {
         allTitles: options.includeAll,
@@ -4355,22 +4361,19 @@ ${notesText}`;
         targetName: target.folderName,
       });
 
-      const blob = new Blob([prompt], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      const safeFolderName = target.folderName.replace(/[\\/:*?"<>|]/g, "_");
+      if (options.copyOnly) {
+        await copyToClipboard(prompt, `フォルダ「${target.folderName}」用のプロンプトをコピーしました 📋 (${folderNotes.length}件)`);
+        return;
+      }
+
+      const safeFolderName = (target.folderName || "folder").replace(/[\\/:*?"<>|\r\n\t]/g, "_").substring(0, 40).trim() || "folder";
       const prefix = options.taskNewsDraft ? "NewsDraft_Prompt_" : (options.taskGoogleSlides ? "Slide_1Page_Prompt_" : "Bulk_Prompt_");
-      a.download = `${prefix}${safeFolderName}.txt`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      downloadBlob(prompt, `${prefix}${safeFolderName}.txt`, "text/plain;charset=utf-8");
       
-      toast(`フォルダ「${target.folderName}」用のプロンプトをテキストファイルとしてダウンロードしました ✦`);
+      toast(`フォルダ「${target.folderName}」用のプロンプトをダウンロードしました（${folderNotes.length}件） ✦`);
     } else if (target.type === 'major') {
-      const majorNotes = notes.filter(n => parseCategory(getFolder(n)).major === target.majorName && n.content.trim().length >= 15);
-      if (majorNotes.length === 0) return toast("出力できるノートがありません（内容が短すぎます）");
+      const majorNotes = notes.filter(n => parseCategory(getFolder(n)).major === target.majorName);
+      if (majorNotes.length === 0) return toast(`大項目「${target.majorName}」にノートがありません`);
 
       const prompt = buildBulkAnalysisPrompt(majorNotes, {
         allTitles: options.includeAll,
@@ -4382,19 +4385,16 @@ ${notesText}`;
         targetName: `大項目「${target.majorName}」`,
       });
 
-      const blob = new Blob([prompt], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      const safeMajorName = target.majorName.replace(/[\\/:*?"<>|]/g, "_");
+      if (options.copyOnly) {
+        await copyToClipboard(prompt, `大項目「${target.majorName}」用のプロンプトをコピーしました 📋 (${majorNotes.length}件)`);
+        return;
+      }
+
+      const safeMajorName = (target.majorName || "major").replace(/[\\/:*?"<>|\r\n\t]/g, "_").substring(0, 40).trim() || "major";
       const prefix = options.taskNewsDraft ? "NewsDraft_Prompt_Major_" : (options.taskGoogleSlides ? "Slide_1Page_Prompt_Major_" : "Bulk_Prompt_Major_");
-      a.download = `${prefix}${safeMajorName}.txt`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      downloadBlob(prompt, `${prefix}${safeMajorName}.txt`, "text/plain;charset=utf-8");
       
-      toast(`大項目「${target.majorName}」用のプロンプトをテキストファイルとしてダウンロードしました ✦`);
+      toast(`大項目「${target.majorName}」用のプロンプトをダウンロードしました（${majorNotes.length}件） ✦`);
     }
   };
 
