@@ -114,6 +114,9 @@ import SyncManagerModal from "./components/SyncManagerModal";
 import QuestionGenerationModal from "./components/QuestionGenerationModal";
 import ArticleExportModal from "./components/ArticleExportModal";
 import DeepDiveModal from "./components/DeepDiveModal";
+import CausalMapModal from "./components/CausalMapModal";
+import DashboardIntelligenceCards from "./components/DashboardIntelligenceCards";
+import { CausalLink } from "./utils/causalDiffUtils";
 import { MermaidViewer } from "./components/MermaidViewer";
 
 const DEFAULT_API_URL = "";
@@ -605,6 +608,7 @@ export default function App() {
   const [isPairHeatmapOpen, setIsPairHeatmapOpen] = useState(false);
   const [isCausalModalOpen, setIsCausalModalOpen] = useState(false);
   const [causalFocusTitle, setCausalFocusTitle] = useState<string | null>(null);
+  const [dashboardCausalMapLinks, setDashboardCausalMapLinks] = useState<CausalLink[] | null>(null);
   const [isStreamOpen, setIsStreamOpen] = useState(false);
   const [isBubbleOpen, setIsBubbleOpen] = useState(false);
   const [isGraphOpen, setIsGraphOpen] = useState(false);
@@ -3948,11 +3952,9 @@ const renderMarkdownToElements = (contentStr: string) => {
     options: {
       allTitles?: boolean;
       taskBacklink?: boolean;
-      taskAnalysis?: boolean;
       taskStructure?: boolean;
       taskNewsDraft?: boolean;
       taskDeepDiveScreening?: boolean;
-      taskDailyDigest?: boolean;
       taskGoogleSlides?: boolean;
       targetName?: string;
     } = {}
@@ -3960,163 +3962,91 @@ const renderMarkdownToElements = (contentStr: string) => {
     const {
       allTitles = false,
       taskBacklink = false,
-      taskAnalysis = false,
       taskStructure = false,
       taskNewsDraft = false,
       taskDeepDiveScreening = false,
-      taskDailyDigest = false,
       taskGoogleSlides = false,
       targetName = "指定フォルダ"
     } = options;
     const optimizeEnabled = localStorage.getItem("cn_optimize_api_tokens") !== "false";
-    const maxContentLength = parseInt(localStorage.getItem("cn_max_content_length") || "2500", 10);
 
-    // 1. ニュース原稿・デイリーダイジェスト・スライド構成モード（当該フォルダ内の記事群を1本に集約した外部AI用プロンプト）
-    if (taskNewsDraft || taskDailyDigest || taskGoogleSlides) {
-      let notesText = "";
-      targetNotesList.forEach((activeNote, idx) => {
-        const compressedContent = compressContent(activeNote.content, Math.min(maxContentLength, 1500));
-        const dateStr = activeNote.dateStr ? ` (日付: ${activeNote.dateStr})` : "";
-        const folder = getFolder(activeNote);
-        notesText += `\n---\n[記事${idx + 1}] ID: ${activeNote.id}\nタイトル: ${activeNote.title}${dateStr}\nフォルダ: ${folder}\n本文:\n"""\n${compressedContent}\n"""\n`;
-      });
+    // フォルダ内の全記事（ID、タイトル、要約、本文）。記事は省略・切り詰めをしないこと。
+    let notesText = "";
+    targetNotesList.forEach((activeNote, idx) => {
+      const dateStr = activeNote.dateStr ? ` (日付: ${activeNote.dateStr})` : "";
+      const folder = getFolder(activeNote);
+      const summaryPart = activeNote.summary ? `要約:\n${activeNote.summary}\n` : "";
+      notesText += `\n---\n[記事${idx + 1}] ID: ${activeNote.id}\nタイトル: ${activeNote.title}${dateStr}\nフォルダ: ${folder}\n${summaryPart}本文:\n"""\n${activeNote.content}\n"""\n`;
+    });
 
-      let extraInstructions = "";
-      if (taskDailyDigest) {
-        extraInstructions += `\n\n## 🌟 3行の核心 ＋ 1枚のMermaid図（デイリーダイジェスト形式）
-- フォルダ内の全記事を総括し、記事群の最上部に以下の構成を必ず含めてください：
-  1. 【3行の核心（ワンライナー）】: 記事群全体の最も重要なインサイトを3行の箇条書きでシャープに抽出。
-  2. 【1枚の完全なMermaid図解】: 全体を俯瞰する完全なMermaid図（先頭に次のinit行を必ず挿入:
-     %%{init: {'theme': 'dark', 'themeVariables': { 'primaryColor': '#1f6feb', 'primaryTextColor': '#ffffff', 'primaryBorderColor': '#ffffff', 'lineColor': '#58a6ff', 'textColor': '#ffffff', 'background': '#0d1117', 'mainBkg': '#0d1117', 'nodeBorder': '#ffffff', 'clusterBkg': '#0d1117', 'edgeLabelBackground':'#0d1117', 'fontSize': '16px' }}}%%）`;
-      }
-      if (taskGoogleSlides) {
-        extraInstructions += `\n\n## 📊 Googleスライド用プレゼン構成（スライド別レイアウト）
-- フォルダ内の全記事を総括し、Googleスライド等のプレゼンテーション資料としてそのまま活用できるスライド構成（Slide Deck）で出力してください：
-  - [スライド1: タイトル] フォルダテーマ・全体概要
-  - [スライド2: 3行の核心] 記事群全体の本質的インサイト3選
-  - [スライド3: 全体図解] 記事群のつながり・構造を示すMermaid図（先頭にtheme init行付き）
-  - [スライド4〜] 各記事ごとの個別解説スライド（タイトル、要点、キーファクト）
-  - [最終スライド: まとめ] 全体トレンドとネクストアクション`;
-      }
-      if (taskStructure) {
-        extraInstructions += `\n\n## 5. 記事群の構造化図解（Mermaid）
-- 記事群の相互関係・因果関係や時系列推移を、理解しやすい完全なMermaid記法の図（flowchart または timeline）として出力してください。
-- Mermaidコードブロックの先頭には必ず次のinit行を入れてください:
-%%{init: {'theme': 'dark', 'themeVariables': { 'primaryColor': '#1f6feb', 'primaryTextColor': '#ffffff', 'primaryBorderColor': '#ffffff', 'lineColor': '#58a6ff', 'textColor': '#ffffff', 'background': '#0d1117', 'mainBkg': '#0d1117', 'nodeBorder': '#ffffff', 'clusterBkg': '#0d1117', 'edgeLabelBackground':'#0d1117', 'fontSize': '16px' }}}%%`;
-      }
+    // 1. 純粋なJSONスクリーニングタスク（深掘り判定のみ）
+    const isPureJsonTask = taskDeepDiveScreening && !taskNewsDraft && !taskGoogleSlides && !taskStructure && !taskBacklink;
 
-      if (taskDeepDiveScreening) {
-        extraInstructions += `\n\n## 6. 深掘り判定・記事選択理由のスクリーニング
-- 各記事について、なぜこの記事がこのフォルダで取り上げられたのか（選定理由・背景: selectionContext）を評価し、深掘り優先度（priority: "high" | "medium" | "low"）を判定してください。`;
-      }
+    if (isPureJsonTask) {
+      const instructionsText = `以下の記事すべてについて、次を判定してください。
+・selectionContext：なぜ取り上げられたか（選定理由・背景）
+・priority：深掘り優先度（high / medium / low）
+記事本文にない事実は補わず、推測は「推定」と明記してください。
+全記事を漏れなく、次のJSON配列のみで出力してください。`;
 
-      if (taskAnalysis || taskDeepDiveScreening) {
-        let jsonSnippet = `\n  {\n    "id": "記事のID"`;
-        if (taskAnalysis) {
-          jsonSnippet += `,\n    "keywords": ["キーワード1", "キーワード2"],\n    "summary": "この記事の要点を2〜3文で要約"`;
-        }
-        if (taskDeepDiveScreening) {
-          jsonSnippet += `,\n    "deep_dive": {\n      "priority": "high",\n      "selectionContext": "なぜこの記事がこのフォルダで取り上げられたのか（選定理由・背景）"\n    }`;
-        }
-        jsonSnippet += `\n  }`;
-        extraInstructions += `\n\n## 【付録：システム連携用JSON配列】
-- アプリへの反映・個別メタデータ保存用として、ニュース原稿の後に以下のJSON配列ブロックを出力してください：
+      const jsonSample = `  {\n    "id": "記事のID",\n    "title": "記事のタイトル",\n    "selectionContext": "なぜ取り上げられたか（選定理由・背景）",\n    "priority": "high / medium / low"\n  }`;
+
+      const prompt = `あなたはナレッジベース管理AIです。以下の指示に従ってJSON配列のみを出力してください。
+
+【指示】
+${instructionsText}
+
+【出力形式】
+\`\`\`json
+[
+${jsonSample}
+]
+\`\`\`
+
+========================================
+
+【対象のメモ一覧】
+${notesText}`;
+
+      return prompt.trim();
+    }
+
+    // 2. 複数選択またはニュース原稿・スライド・構造化・バックリンクを含むモード（プロンプトを上に、記事を下に配置）
+    let instructions = "";
+    if (taskNewsDraft) {
+      instructions += `\n- 【ニュース原稿・解説記事の作成】フォルダ内の記事群を横断的に要約・統合し、リード・全体トレンド・各記事の要点解説・記事間の考察・今後の見通しを網羅した1本のニュース原稿を作成してください。`;
+    }
+    if (taskGoogleSlides) {
+      instructions += `\n- 【Googleスライド用構成】スライド別レイアウト（スライド1: タイトル、スライド2: 全体概要、スライド3: 全体図解、スライド4〜: 各記事解説）で構成してください。`;
+    }
+    if (taskStructure) {
+      instructions += `\n- 【構造化図解（Mermaid）】記事群の相互関係・因果関係や時系列推移を完全なMermaid記法の図として出力してください。`;
+    }
+    if (taskBacklink) {
+      instructions += `\n- 【バックリンク提案】既存ノートのタイトル一覧から関連する記事を探索し、[[記事タイトル]] 形式で自然にリンクしてください。`;
+    }
+    if (taskDeepDiveScreening) {
+      instructions += `\n- 【深掘り判定】以下の記事すべてについて、次を判定してください。
+  ・selectionContext：なぜ取り上げられたか（選定理由・背景）
+  ・priority：深掘り優先度（high / medium / low）
+  記事本文にない事実は補わず、推測は「推定」と明記してください。`;
+    }
+
+    let jsonAppendix = "";
+    if (taskDeepDiveScreening) {
+      const jsonSnippet = `  {\n    "id": "記事のID",\n    "title": "記事のタイトル",\n    "selectionContext": "なぜ取り上げられたか（選定理由・背景）",\n    "priority": "high / medium / low"\n  }`;
+
+      jsonAppendix = `\n\n## 【付録：システム連携用JSON配列】
+- アプリへの反映・個別メタデータ保存用として、以下のJSON配列ブロックを出力してください（※「JSONのみ」ではなく、上記の指示文・原稿の後に付録として配置します）：
 \`\`\`json
 [
 ${jsonSnippet}
 ]
 \`\`\``;
-      }
-
-      let existingTitlesSection = "";
-      if (taskBacklink) {
-        const existingTitles = notes
-          .map(n => {
-            if (optimizeEnabled) {
-              const folder = getFolder(n);
-              let kws = n.keywords || "";
-              kws = kws.replace(/\[folder:(.+?)\]/g, "").trim();
-              const kwStr = kws ? `, キーワード: ${kws}` : "";
-              return `- ${n.title} (フォルダ: ${folder}${kwStr})`;
-            } else {
-              return `- ${n.title}`;
-            }
-          })
-          .join("\n");
-        existingTitlesSection = `\n\n【既存ノートのタイトル一覧（バックリンク・関連チェック用）】\n"""\n${existingTitles}\n"""`;
-        extraInstructions += `\n- 各記事の要点解説や考察の中で、上記【既存ノートのタイトル一覧】から関連する記事を探し出し、[[記事タイトル]] のWikiリンク記法で自然に言及してください。`;
-      }
-
-      const template = getStoredPrompt("NEWS_DRAFT") || DEFAULT_PROMPTS.NEWS_DRAFT;
-      const prompt = template
-        .replace(/{targetName}/g, targetName)
-        .replace(/{count}/g, String(targetNotesList.length))
-        .replace(/{targetScope}/g, `フォルダ「${targetName}」`)
-        .replace(/{extraInstructions}/g, extraInstructions)
-        .replace(/{notesText}/g, notesText)
-        .replace(/{existingTitlesSection}/g, existingTitlesSection)
-        .trim();
-
-      return prompt;
     }
 
-    // 2. 従来の個別JSON分析モード
-    const optSummary = localStorage.getItem("cn_ai_opt_summary") === "true";
-    const jsonFields: string[] = [];
-    const instructions: string[] = [];
-
-    jsonFields.push(`    "id": "対象ノートのID"`);
-
-    if (taskAnalysis) {
-      jsonFields.push(`    "keywords": ["キーワード1", "キーワード2"]`);
-      jsonFields.push(`    "new_keywords": ["新規キーワード1", "新規キーワード2"]`);
-      instructions.push(`- keywordsは固有名詞・概念・テーマを3〜5個抽出`);
-      instructions.push(`- new_keywordsはキーワードの中でまだ既存ノートにないもの`);
-      
-      if (optSummary) {
-        jsonFields.push(`    "summary": "このメモの要点を2〜3文で要約"`);
-      }
-    }
-    
-    if (taskStructure) {
-      jsonFields.push(`    "visual_structure": "該当ノートの比較・時系列・因果関係を示すMermaidコードと簡単な説明文。該当情報がなければ空文字"`);
-      instructions.push(`- visual_structureには、「比較できるもの」「時系列で変化したもの」「因果関係があるもの」「情報の階層構造」をMermaid記法の図として出力してください（目的は要約の網羅性ではなく、理解コストの削減）。`);
-      instructions.push(`- 【重要】出力形式ルール:
-  1. Mermaidの図解は、必ず \`\`\`mermaid [コード] \`\`\` の形式で出力すること。省略や要約（「...」など）をせず、必ず実行可能な完全なコードを出力してください。
-  2. Mermaid以外のテキスト（解説やまとめ）も、必ず見出し(#)、箇条書き(-)、太字(**)などのMarkdown記法を使用して構造化すること。
-  3. すべてのMermaidコードブロックの先頭に必ず次のinit行を挿入すること: %%{init: {'theme': 'dark', 'themeVariables': { 'primaryColor': '#1f6feb', 'primaryTextColor': '#ffffff', 'primaryBorderColor': '#ffffff', 'lineColor': '#58a6ff', 'textColor': '#ffffff', 'background': '#0d1117', 'mainBkg': '#0d1117', 'nodeBorder': '#ffffff', 'clusterBkg': '#0d1117', 'edgeLabelBackground':'#0d1117', 'fontSize': '16px' }}}%%
-  4. グラフ直下に簡単な説明文（100文字程度）をセットで含めること。
-  5. 枠からはみ出さないよう、flowchartのノード内やtimelineの項目は短く（1行10文字以内目安）し、必要に応じ<br>で改行すること。
-  6. グラフ種別: 量の比較は xychart-beta または pie。xychart-beta は構文が厳格なため、以下の形式を厳守すること。
-     【xychart-beta 正解例】: xychart-beta [改行] title "売上比較" [改行] x-axis ["1月", "2月"] [改行] y-axis "万円" 0 --> 100 [改行] bar [50, 80]
-  7. Mermaidコードブロック前後には必ず空行を入れること。`);
-    }
-    
+    let existingTitlesSection = "";
     if (taskBacklink) {
-      jsonFields.push(`    "related_notes": ["既存ノートタイトル1", "既存ノートタイトル2"]`);
-      instructions.push(`- related_notesは既存ノートの中から関連するもの・テーマが著しく類似するもの・相互に補完しあうナレッジを抽出（なければ空配列）`);
-      instructions.push(`- 既存ノートの持つタグ（フォルダ）やキーワード情報を手がかりに、テーマの潜在的なつながりを的確に捉え、リンク判定の抜け漏れがないようにしてください。`);
-    }
-
-    if (taskDeepDiveScreening) {
-      jsonFields.push(`    "deep_dive": {\n      "priority": "high",\n      "selectionContext": "なぜこの記事がこのフォルダで取り上げられたのか（選定理由・背景）"\n    }`);
-      instructions.push(`- deep_dive.priorityには "high" (高), "medium" (中), "low" (低) のいずれかを指定してください。`);
-      instructions.push(`- deep_dive.selectionContextには、この記事がなぜこのフォルダにおいて取り上げられたのかの理由と背景を簡潔に記述してください。`);
-    }
-
-    let notesText = "";
-    targetNotesList.forEach(activeNote => {
-       const compressedContent = compressContent(activeNote.content, Math.min(maxContentLength, 1500)); 
-       notesText += `\n---\nID: ${activeNote.id}\nタイトル: ${activeNote.title}\n本文:\n"""\n${compressedContent}\n"""\n`;
-    });
-
-    const template = getStoredPrompt("ANALYZE_BULK");
-    let prompt = template
-      .replace("{notesText}", notesText)
-      .replace("{instructions}", taskBacklink ? "- 上記の【対象のメモ一覧】と、最後にある【既存ノートのタイトル一覧】を必ず最後まで読み込んでから処理を開始してください。\n" + instructions.join("\n") : instructions.join("\n"))
-      .replace("{jsonFields}", jsonFields.join(",\n"));
-
-    if (taskBacklink && allTitles) {
       const existingTitles = notes
         .map(n => {
           if (optimizeEnabled) {
@@ -4130,14 +4060,22 @@ ${jsonSnippet}
           }
         })
         .join("\n");
-      prompt = prompt.replace("{existingTitles}", existingTitles || "（まだ他のノートはありません）");
-    } else {
-      prompt = prompt
-        .replace(/\n*【既存ノートのタイトル一覧[\s\S]*$/g, "")
-        .replace("{existingTitles}", "")
-        .trim();
+      existingTitlesSection = `\n\n【既存ノートのタイトル一覧（バックリンク・関連チェック用）】\n"""\n${existingTitles}\n"""`;
     }
-    return prompt;
+
+    const fullPrompt = `以下のフォルダ「${targetName}」（全 ${targetNotesList.length} 件）の記事群を対象に、指定されたタスクを実行してください。
+
+【指示】
+${instructions}
+${jsonAppendix}
+${existingTitlesSection}
+
+========================================
+
+【対象のメモ一覧（全記事・省略なし）】
+${notesText}`;
+
+    return fullPrompt.trim();
   };
 
   const handleApplyExternalJSON = () => {
@@ -4338,11 +4276,9 @@ ${jsonSnippet}
   const handleExternalAiExport = async (options: {
     includeAll: boolean;
     taskBacklink: boolean;
-    taskAnalysis: boolean;
     taskStructure: boolean;
     taskNewsDraft?: boolean;
     taskDeepDiveScreening?: boolean;
-    taskDailyDigest?: boolean;
     taskGoogleSlides?: boolean;
   }) => {
     const target = externalExportTarget;
@@ -4356,11 +4292,9 @@ ${jsonSnippet}
       const prompt = buildAnalysisPrompt(active, {
         allTitles: options.includeAll,
         taskBacklink: options.taskBacklink,
-        taskAnalysis: options.taskAnalysis,
         taskStructure: options.taskStructure,
         taskNewsDraft: options.taskNewsDraft,
         taskDeepDiveScreening: options.taskDeepDiveScreening,
-        taskDailyDigest: options.taskDailyDigest,
         taskGoogleSlides: options.taskGoogleSlides,
       });
       
@@ -4375,10 +4309,7 @@ ${jsonSnippet}
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
 
-      const msg = options.taskNewsDraft
-        ? "ニュース原稿プロンプトをコピー・ダウンロードしました ✦"
-        : "プロンプトをコピーし、テキストファイルとしてもダウンロードしました ✦";
-      await copyToClipboard(prompt, msg);
+      toast("プロンプトをテキストファイルとしてダウンロードしました ✦");
     } else if (target.type === 'folder') {
       const folderNotes = notes.filter(n => getFolder(n) === target.folderName && n.content.trim().length >= 15);
       if (folderNotes.length === 0) return toast("出力できるノートがありません（内容が短すぎます）");
@@ -4386,11 +4317,9 @@ ${jsonSnippet}
       const prompt = buildBulkAnalysisPrompt(folderNotes, {
         allTitles: options.includeAll,
         taskBacklink: options.taskBacklink,
-        taskAnalysis: options.taskAnalysis,
         taskStructure: options.taskStructure,
         taskNewsDraft: options.taskNewsDraft,
         taskDeepDiveScreening: options.taskDeepDiveScreening,
-        taskDailyDigest: options.taskDailyDigest,
         taskGoogleSlides: options.taskGoogleSlides,
         targetName: target.folderName,
       });
@@ -4407,10 +4336,7 @@ ${jsonSnippet}
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
       
-      const msg = options.taskNewsDraft
-        ? `フォルダ「${target.folderName}」のニュース原稿プロンプトをコピー・ダウンロードしました ✦`
-        : `フォルダ「${target.folderName}」用の一括プロンプトをコピー・ダウンロードしました ✦`;
-      await copyToClipboard(prompt, msg);
+      toast(`フォルダ「${target.folderName}」用のプロンプトをテキストファイルとしてダウンロードしました ✦`);
     } else if (target.type === 'major') {
       const majorNotes = notes.filter(n => parseCategory(getFolder(n)).major === target.majorName && n.content.trim().length >= 15);
       if (majorNotes.length === 0) return toast("出力できるノートがありません（内容が短すぎます）");
@@ -4418,11 +4344,9 @@ ${jsonSnippet}
       const prompt = buildBulkAnalysisPrompt(majorNotes, {
         allTitles: options.includeAll,
         taskBacklink: options.taskBacklink,
-        taskAnalysis: options.taskAnalysis,
         taskStructure: options.taskStructure,
         taskNewsDraft: options.taskNewsDraft,
         taskDeepDiveScreening: options.taskDeepDiveScreening,
-        taskDailyDigest: options.taskDailyDigest,
         taskGoogleSlides: options.taskGoogleSlides,
         targetName: `大項目「${target.majorName}」`,
       });
@@ -4439,10 +4363,7 @@ ${jsonSnippet}
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
       
-      const msg = options.taskNewsDraft
-        ? `大項目「${target.majorName}」全体のニュース原稿プロンプトをコピー・ダウンロードしました ✦`
-        : `大項目「${target.majorName}」全体の一括プロンプトをコピー・ダウンロードしました ✦`;
-      await copyToClipboard(prompt, msg);
+      toast(`大項目「${target.majorName}」用のプロンプトをテキストファイルとしてダウンロードしました ✦`);
     }
   };
 
@@ -10014,30 +9935,28 @@ ${jsonSnippet}
                 </button>
               </div>
 
-              {/* CARD: Causal Links Hub (col-span-4) */}
-              <div className="md:col-span-4 group hover:border-[#d2992244] bg-[#161b22] border border-[#30363d] rounded-xl p-5 relative overflow-hidden transition-all duration-300 flex flex-col justify-between min-h-[180px]">
-                <div className="flex justify-between items-start">
-                  <div>
-                    <span className="text-[10px] font-bold text-amber-400 tracking-wider uppercase">Causal Links Hub</span>
-                    <h2 className="text-lg font-bold text-white mt-1">因果リンク・推論分析</h2>
-                  </div>
-                  <span className="text-lg opacity-40 group-hover:opacity-100 group-hover:scale-110 transition-all">🔗</span>
-                </div>
-                
-                <div className="my-2.5 text-xs text-[var(--muted)] leading-relaxed">
-                  記事間の方向性のある因果関係（原因 ➔ 結果）やAI因果推論ステップ、週次差分を横断的に分析・管理します。
-                </div>
-
-                <button
-                  onClick={() => {
-                    setCausalFocusTitle(null);
-                    setIsCausalModalOpen(true);
-                  }}
-                  className="w-full text-center py-2 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-bold rounded-lg cursor-pointer transition-colors flex items-center justify-center gap-1.5 shadow-sm"
-                >
-                  <span>🔗 因果リンク・差分分析を開く</span>
-                </button>
-              </div>
+              {/* CARDS: Causal Links, Learning/Review, Deep Dive (col-span-4 x 3) */}
+              <DashboardIntelligenceCards
+                notes={notes}
+                deepDivePriorityMap={deepDivePriorityMap}
+                refreshToken={`${isCausalModalOpen}-${isQuestionModalOpen}-${isDeepDiveModalOpen}-${dashboardCausalMapLinks !== null}`}
+                onOpenCausalDiff={(focusTitle) => {
+                  setCausalFocusTitle(focusTitle || null);
+                  setIsCausalModalOpen(true);
+                }}
+                onOpenCausalMap={(links) => setDashboardCausalMapLinks(links)}
+                onOpenLearningModal={() => setIsQuestionModalOpen(true)}
+                onOpenDeepDiveForNote={(noteId) => {
+                  setActiveId(noteId);
+                  setMode("preview");
+                  setIsDeepDiveModalOpen(true);
+                }}
+                onFilterSidebarByDeepDive={(priority) => {
+                  setDeepDiveFilter(priority);
+                  setSidebarOpen(true);
+                  toast(`深掘り優先度「${priority.toUpperCase()}」でサイドバーを絞り込みました`);
+                }}
+              />
 
               {/* CARD 4: Network preview (col-span-8) */}
               <div
@@ -10443,6 +10362,15 @@ ${jsonSnippet}
           apiPost={apiPost}
           onToast={(msg) => toast(msg)}
           initialFocusTitle={causalFocusTitle}
+        />
+      )}
+
+      {dashboardCausalMapLinks !== null && (
+        <CausalMapModal
+          isOpen={dashboardCausalMapLinks !== null}
+          onClose={() => setDashboardCausalMapLinks(null)}
+          links={dashboardCausalMapLinks}
+          notes={notes}
         />
       )}
 
