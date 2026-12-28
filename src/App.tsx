@@ -3882,9 +3882,11 @@ const renderMarkdownToElements = (contentStr: string) => {
         extraInstructions += `\n\n## 3. 構造化図解（Mermaid）\n- 本文の比較・時系列・因果関係を示すMermaid図（flowchart または timeline）を作成してください。`;
       }
       let existingTitlesSection = "";
-      if (taskBacklink) {
+      if (taskBacklink && allTitles) {
         existingTitlesSection = `\n\n【既存ノートのタイトル一覧（関連チェック用）】\n"""\n${existingTitles}\n"""`;
         extraInstructions += `\n- 解説の中で関連する既存ノートを [[記事タイトル]] 形式で自然にリンクしてください。`;
+      } else if (taskBacklink) {
+        extraInstructions += `\n- 解説の中で言及・関連のあるテーマや記事を [[記事タイトル]] 形式で自然にリンクしてください。`;
       }
       const template = getStoredPrompt("NEWS_DRAFT_SINGLE") || DEFAULT_PROMPTS.NEWS_DRAFT_SINGLE;
       return template
@@ -3933,9 +3935,13 @@ const renderMarkdownToElements = (contentStr: string) => {
     
     if (taskBacklink) {
       jsonFields.push(`  "related_notes": ["既存ノートタイトル1", "既存ノートタイトル2"]`);
-      instructions.push(`- related_notesは既存ノートの中から関連するもの・テーマが著しく類似するもの・相互に補完しあうナレッジを抽出（なければ空配列）`);
-      instructions.push(`- 特に入力タイトル一覧に「★本文中で直接言及されています」と付いている既存ノートは、本文中で明示的に語られているため、確実に related_notes に含めてください。`);
-      instructions.push(`- 既存ノートの持つタグ（フォルダ）や抽出済みキーワード情報を手がかりに、テーマの潜在的なつながりを的確に捉え、リンク判定の抜け漏れがないようにしてください。`);
+      if (allTitles) {
+        instructions.push(`- related_notesは既存ノートの中から関連するもの・テーマが著しく類似するもの・相互に補完しあうナレッジを抽出（なければ空配列）`);
+        instructions.push(`- 特に入力タイトル一覧に「★本文中で直接言及されています」と付いている既存ノートは、本文中で明示的に語られているため、確実に related_notes に含めてください。`);
+        instructions.push(`- 既存ノートの持つタグ（フォルダ）や抽出済みキーワード情報を手がかりに、テーマの潜在的なつながりを的確に捉え、リンク判定の抜け漏れがないようにしてください。`);
+      } else {
+        instructions.push(`- related_notesは本文中で直接言及されている重要な関連テーマや概念記事を抽出（なければ空配列）`);
+      }
     }
 
     if (taskDeepDiveScreening) {
@@ -3945,13 +3951,16 @@ const renderMarkdownToElements = (contentStr: string) => {
     }
 
     const template = getStoredPrompt("ANALYZE");
+    const backlinkInstructionHeader = (taskBacklink && allTitles)
+      ? "- 上記の【対象のメモ】と、最後にある【既存ノートのタイトル一覧】を必ず最後まで読み込んでから処理を開始してください。\n"
+      : "";
     let prompt = template
       .replace("{title}", activeNote.title)
       .replace("{content}", compressedContent)
-      .replace("{instructions}", taskBacklink ? "- 上記の【対象のメモ】と、最後にある【既存ノートのタイトル一覧】を必ず最後まで読み込んでから処理を開始してください。\n" + instructions.join("\n") : instructions.join("\n"))
+      .replace("{instructions}", backlinkInstructionHeader + instructions.join("\n"))
       .replace("{jsonFields}", jsonFields.join(",\n"));
       
-    if (taskBacklink) {
+    if (taskBacklink && allTitles) {
       prompt = prompt.replace("{existingTitles}", existingTitles || "（まだ他のノートはありません）");
     } else {
       prompt = prompt
@@ -3996,7 +4005,7 @@ const renderMarkdownToElements = (contentStr: string) => {
     });
 
     let existingTitlesSection = "";
-    if (taskBacklink) {
+    if (taskBacklink && allTitles) {
       const existingTitles = notes
         .map(n => {
           if (optimizeEnabled) {
@@ -4024,8 +4033,12 @@ const renderMarkdownToElements = (contentStr: string) => {
 
       if (taskBacklink) {
         jsonFields.push(`    "related_notes": ["既存ノートタイトル1", "既存ノートタイトル2"]`);
-        instructions.push(`- related_notesは既存ノートの中から関連するもの・テーマが著しく類似するもの・相互に補完しあうナレッジを抽出してください（なければ空配列 []）。`);
-        instructions.push(`- 既存ノートの持つタグ（フォルダ）やキーワード情報を手がかりに、テーマの潜在的なつながりを的確に捉え、リンク判定の抜け漏れがないようにしてください。`);
+        if (allTitles) {
+          instructions.push(`- related_notesは下記の【既存ノートのタイトル一覧】の中から、関連するもの・テーマが著しく類似するもの・相互に補完しあうナレッジを抽出してください（なければ空配列 []）。`);
+          instructions.push(`- 既存ノートの持つタグ（フォルダ）やキーワード情報を手がかりに、テーマの潜在的なつながりを的確に捉え、リンク判定の抜け漏れがないようにしてください。`);
+        } else {
+          instructions.push(`- related_notesは対象のメモ一覧同士（フォルダ内の記事間）、または本文中で言及・関連のあるテーマや記事タイトルを抽出してください（なければ空配列 []）。`);
+        }
       }
 
       if (taskStructure) {
@@ -4045,7 +4058,7 @@ const renderMarkdownToElements = (contentStr: string) => {
 外部AIに読み込ませた際にプロンプト部分を見逃さないよう、プロンプト指示文を上部に配置しています。
 
 【指示】
-${taskBacklink ? "- 上記の【対象のメモ一覧】と、下記の【既存ノートのタイトル一覧】を必ず最後まで読み込んでから処理を開始してください。\n" : ""}${instructions.join("\n")}
+${(taskBacklink && allTitles) ? "- 上記の【対象のメモ一覧】と、下記の【既存ノートのタイトル一覧】を必ず最後まで読み込んでから処理を開始してください。\n" : "- 上記の【対象のメモ一覧】を必ず最後まで読み込んでから処理を開始してください。\n"}${instructions.join("\n")}
 - JSON配列のみを返すこと。マークダウンのコードブロック外や前後にテキストによる解説・挨拶は一切出力しないでください。全記事を漏れなく出力してください。
 
 【出力形式】
@@ -4084,7 +4097,11 @@ ${notesText}`;
       instructions += `\n- 【構造化図解（Mermaid）】記事群の相互関係・因果関係や時系列推移を完全なMermaid記法の図として出力してください。`;
     }
     if (taskBacklink) {
-      instructions += `\n- 【バックリンク提案】既存ノートのタイトル一覧から関連する記事を探索し、[[記事タイトル]] 形式で自然に言及してください。`;
+      if (allTitles) {
+        instructions += `\n- 【バックリンク提案】下記の既存ノートタイトル一覧から関連する記事を探索し、[[記事タイトル]] 形式で自然に言及してください。`;
+      } else {
+        instructions += `\n- 【バックリンク提案】フォルダ内の各記事間や本文中で言及・関連するテーマや記事を探索し、[[記事タイトル]] 形式で自然に言及してください。`;
+      }
     }
     if (taskDeepDiveScreening) {
       instructions += `\n- 【深掘り判定】各記事について、選定背景（selectionContext）と深掘り優先度（priority: high / medium / low）を判定してください。`;

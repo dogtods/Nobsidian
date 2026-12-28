@@ -175,7 +175,7 @@ export default function ExternalAiExportModal({
                 <div className="flex-1">
                   <span className="text-xs font-bold text-white block">アプリ全体の既存ノートタイトルを候補に含める</span>
                   <span className="text-[10px] text-[var(--subtle)] mt-0.5 block">
-                    チェックを入れると全ノートのタイトルを候補として出力します。外すと関連ノート候補リストを出力せずプロンプトを短縮します。
+                    チェックを入れるとアプリ全体の全ノートタイトル一覧を候補としてプロンプト末尾に追加します。チェックを外すと候補リストを一切含めず、プロンプトを大幅に短縮します。
                   </span>
                 </div>
               </label>
