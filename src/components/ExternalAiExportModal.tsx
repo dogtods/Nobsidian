@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Copy, Download, Newspaper, Sparkles } from "lucide-react";
+import { Copy, Download, Newspaper, RefreshCw, Sparkles } from "lucide-react";
 
 interface ExternalAiExportModalProps {
   isOpen: boolean;
@@ -14,6 +14,7 @@ interface ExternalAiExportModalProps {
     copyOnly?: boolean;
   }) => void;
   onDownloadTextOnly?: () => void;
+  onRefreshNotes?: () => Promise<void> | void;
   isBulk?: boolean;
   targetName?: string;
   notesCount?: number;
@@ -23,6 +24,7 @@ export default function ExternalAiExportModal({
   isOpen,
   onClose,
   onExport,
+  onRefreshNotes,
   isBulk,
   targetName,
   notesCount,
@@ -33,6 +35,7 @@ export default function ExternalAiExportModal({
   const [taskStructure, setTaskStructure] = useState(false);
   const [taskDeepDiveScreening, setTaskDeepDiveScreening] = useState(false);
   const [taskGoogleSlides, setTaskGoogleSlides] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   if (!isOpen) return null;
 
@@ -52,13 +55,35 @@ export default function ExternalAiExportModal({
             外部AI（ChatGPT、Claude、Geminiなど）に貼り付けて処理させるためのプロンプトを作成し、テキストファイル（.txt）としてダウンロードします。
           </p>
           {targetName && (
-            <div className="mt-2 text-xs text-emerald-300 font-semibold bg-emerald-950/40 border border-emerald-500/25 px-2.5 py-1.5 rounded-lg flex items-center justify-between">
+            <div className="mt-2 text-xs text-emerald-300 font-semibold bg-emerald-950/40 border border-emerald-500/25 px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2">
               <span className="truncate">📁 対象: {targetName}</span>
-              {notesCount !== undefined && (
-                <span className="text-[11px] text-gray-300 shrink-0 ml-2">
-                  合計 {notesCount} 件の記事
-                </span>
-              )}
+              <div className="flex items-center gap-2 shrink-0">
+                {notesCount !== undefined && (
+                  <span className="text-[11px] text-gray-300">
+                    合計 {notesCount} 件の記事
+                  </span>
+                )}
+                {onRefreshNotes && (
+                  <button
+                    type="button"
+                    onClick={async (e) => {
+                      e.stopPropagation();
+                      setIsRefreshing(true);
+                      try {
+                        await onRefreshNotes();
+                      } finally {
+                        setIsRefreshing(false);
+                      }
+                    }}
+                    disabled={isRefreshing}
+                    className="p-1 px-1.5 rounded bg-emerald-800/40 hover:bg-emerald-700/60 text-emerald-200 text-[10px] cursor-pointer flex items-center gap-1 transition-colors disabled:opacity-50"
+                    title="Googleスプレッドシートから最新の記事を再同期"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isRefreshing ? "animate-spin" : ""}`} />
+                    <span>{isRefreshing ? "同期中..." : "最新に更新"}</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>

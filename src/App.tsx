@@ -664,7 +664,7 @@ export default function App() {
   const suppressImgClickRef = useRef(false);
   const lastEditorSelRef = useRef<{ start: number; end: number } | null>(null);
   const [isTimelineOpen, setIsTimelineOpen] = useState(false);
-  const [externalExportTarget, setExternalExportTarget] = useState<{ type: 'single' } | { type: 'folder'; folderName: string } | { type: 'major'; majorName: string } | null>(null);
+  const [externalExportTarget, setExternalExportTarget] = useState<{ type: 'single'; noteId?: string } | { type: 'folder'; folderName: string } | { type: 'major'; majorName: string } | null>(null);
   const [showSourceMemo, setShowSourceMemo] = useState(false);
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [isExtractingStructure, setIsExtractingStructure] = useState(false);
@@ -1983,21 +1983,43 @@ $x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$
     } catch (ex) {}
 
     // Mobile screen close / app switch lifecycle handler:
-    // Flush any pending note edits immediately when the user closes their phone screen or switches tabs
+    // 1. Flush any pending note edits immediately when the user closes their phone screen or switches tabs
+    // 2. Automatically sync latest notes from Google Sheets when returning to the app so restarting is never required!
+    let lastResumeSyncTime = 0;
+    const triggerForegroundSync = () => {
+      const now = Date.now();
+      // Throttle foreground sync to at most once every 10 seconds to avoid spamming GAS API
+      if (now - lastResumeSyncTime < 10000) return;
+      lastResumeSyncTime = now;
+      const gasUrl = getApiUrl();
+      if (autoSyncRef.current && gasUrl && !gasUrl.includes("YOUR_") && !gasUrl.includes("YOUR_GAS_URL")) {
+        syncFromServer(true).catch(() => {});
+      }
+    };
+
     const handleVisibilityOrPageHide = () => {
       if (document.visibilityState === "hidden") {
         if (saveTimerRef.current) {
           flushPendingSave(false);
         }
+      } else if (document.visibilityState === "visible") {
+        triggerForegroundSync();
       }
     };
+
+    const handleWindowFocus = () => {
+      triggerForegroundSync();
+    };
+
     document.addEventListener("visibilitychange", handleVisibilityOrPageHide);
     window.addEventListener("pagehide", handleVisibilityOrPageHide);
+    window.addEventListener("focus", handleWindowFocus);
 
     return () => {
       isMounted = false;
       document.removeEventListener("visibilitychange", handleVisibilityOrPageHide);
       window.removeEventListener("pagehide", handleVisibilityOrPageHide);
+      window.removeEventListener("focus", handleWindowFocus);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     };
   }, []);
@@ -3630,16 +3652,34 @@ const renderMarkdownToElements = (contentStr: string) => {
       const a = document.createElement("a");
       a.href = url;
       a.download = filename;
-      a.style.display = "none";
+      // Do NOT use display: none because WebKit / iOS Safari cancels clicks on display: none elements!
+      a.style.position = "fixed";
+      a.style.left = "-9999px";
+      a.style.top = "-9999px";
+      a.style.width = "1px";
+      a.style.height = "1px";
+      a.style.opacity = "0";
+      a.style.pointerEvents = "none";
       document.body.appendChild(a);
-      a.click();
+
+      try {
+        const clickEvent = new MouseEvent("click", {
+          view: window,
+          bubbles: true,
+          cancelable: true,
+        });
+        a.dispatchEvent(clickEvent);
+      } catch {
+        a.click();
+      }
+
       // Revoke the object URL after a delay so large files have time to be read
       setTimeout(() => {
         try {
           if (document.body.contains(a)) document.body.removeChild(a);
           URL.revokeObjectURL(url);
         } catch {}
-      }, 60000);
+      }, 30000);
     } catch (err) {
       console.error("downloadBlob error:", err);
       toast("ダウンロードに失敗しました");
@@ -4279,7 +4319,7 @@ ${notesText}`;
   const copyAIPromptForExternal = () => {
     const active = getActiveNote();
     if (!active) return toast("ノートを選択してください");
-    setExternalExportTarget({ type: 'single' });
+    setExternalExportTarget({ type: 'single', noteId: active.id });
   };
 
   const copyAIPromptForFolder = (folderName: string) => {
@@ -4338,80 +4378,100 @@ ${notesText}`;
     copyOnly?: boolean;
   }) => {
     const target = externalExportTarget;
-    setExternalExportTarget(null);
     if (!target) return;
 
-    if (target.type === 'single') {
-      const active = getActiveNote();
-      if (!active) return;
-      
-      const prompt = buildAnalysisPrompt(active, {
-        allTitles: options.includeAll,
-        taskBacklink: options.taskBacklink,
-        taskStructure: options.taskStructure,
-        taskNewsDraft: options.taskNewsDraft,
-        taskDeepDiveScreening: options.taskDeepDiveScreening,
-        taskGoogleSlides: options.taskGoogleSlides,
-      });
+    try {
+      if (target.type === 'single') {
+        const active = (target.noteId ? notes.find(n => n.id === target.noteId) : null) || getActiveNote();
+        if (!active) {
+          toast("ノートを選択してください");
+          return;
+        }
+        
+        const prompt = buildAnalysisPrompt(active, {
+          allTitles: options.includeAll,
+          taskBacklink: options.taskBacklink,
+          taskStructure: options.taskStructure,
+          taskNewsDraft: options.taskNewsDraft,
+          taskDeepDiveScreening: options.taskDeepDiveScreening,
+          taskGoogleSlides: options.taskGoogleSlides,
+        });
 
-      if (options.copyOnly) {
-        await copyToClipboard(prompt, "プロンプトをクリップボードにコピーしました 📋");
-        return;
+        if (options.copyOnly) {
+          await copyToClipboard(prompt, "プロンプトをクリップボードにコピーしました 📋");
+          setExternalExportTarget(null);
+          return;
+        }
+        
+        const safeTitle = (active.title || "note").replace(/[\\/:*?"<>|\r\n\t]/g, "_").substring(0, 40).trim() || "note";
+        const prefix = options.taskNewsDraft ? "NewsDraft_Prompt_" : (options.taskGoogleSlides ? "Slide_1Page_Prompt_" : "Prompt_AI_Analysis_");
+        downloadBlob(prompt, `${prefix}${safeTitle}.txt`, "text/plain;charset=utf-8");
+
+        toast("プロンプトをテキストファイルとしてダウンロードしました ✦");
+        setExternalExportTarget(null);
+      } else if (target.type === 'folder') {
+        const folderNotes = notes.filter(n => getFolder(n) === target.folderName);
+        if (folderNotes.length === 0) {
+          toast(`フォルダ「${target.folderName}」にノートがありません`);
+          return;
+        }
+
+        const prompt = buildBulkAnalysisPrompt(folderNotes, {
+          allTitles: options.includeAll,
+          taskBacklink: options.taskBacklink,
+          taskStructure: options.taskStructure,
+          taskNewsDraft: options.taskNewsDraft,
+          taskDeepDiveScreening: options.taskDeepDiveScreening,
+          taskGoogleSlides: options.taskGoogleSlides,
+          targetName: target.folderName,
+        });
+
+        if (options.copyOnly) {
+          await copyToClipboard(prompt, `フォルダ「${target.folderName}」用のプロンプトをコピーしました 📋 (${folderNotes.length}件)`);
+          setExternalExportTarget(null);
+          return;
+        }
+
+        const safeFolderName = (target.folderName || "folder").replace(/[\\/:*?"<>|\r\n\t]/g, "_").substring(0, 40).trim() || "folder";
+        const prefix = options.taskNewsDraft ? "NewsDraft_Prompt_" : (options.taskGoogleSlides ? "Slide_1Page_Prompt_" : "Bulk_Prompt_");
+        downloadBlob(prompt, `${prefix}${safeFolderName}.txt`, "text/plain;charset=utf-8");
+        
+        toast(`フォルダ「${target.folderName}」用のプロンプトをダウンロードしました（${folderNotes.length}件） ✦`);
+        setExternalExportTarget(null);
+      } else if (target.type === 'major') {
+        const majorNotes = notes.filter(n => parseCategory(getFolder(n)).major === target.majorName);
+        if (majorNotes.length === 0) {
+          toast(`大項目「${target.majorName}」にノートがありません`);
+          return;
+        }
+
+        const prompt = buildBulkAnalysisPrompt(majorNotes, {
+          allTitles: options.includeAll,
+          taskBacklink: options.taskBacklink,
+          taskStructure: options.taskStructure,
+          taskNewsDraft: options.taskNewsDraft,
+          taskDeepDiveScreening: options.taskDeepDiveScreening,
+          taskGoogleSlides: options.taskGoogleSlides,
+          targetName: `大項目「${target.majorName}」`,
+        });
+
+        if (options.copyOnly) {
+          await copyToClipboard(prompt, `大項目「${target.majorName}」用のプロンプトをコピーしました 📋 (${majorNotes.length}件)`);
+          setExternalExportTarget(null);
+          return;
+        }
+
+        const safeMajorName = (target.majorName || "major").replace(/[\\/:*?"<>|\r\n\t]/g, "_").substring(0, 40).trim() || "major";
+        const prefix = options.taskNewsDraft ? "NewsDraft_Prompt_Major_" : (options.taskGoogleSlides ? "Slide_1Page_Prompt_Major_" : "Bulk_Prompt_Major_");
+        downloadBlob(prompt, `${prefix}${safeMajorName}.txt`, "text/plain;charset=utf-8");
+        
+        toast(`大項目「${target.majorName}」用のプロンプトをダウンロードしました（${majorNotes.length}件） ✦`);
+        setExternalExportTarget(null);
       }
-      
-      const safeTitle = (active.title || "note").replace(/[\\/:*?"<>|\r\n\t]/g, "_").substring(0, 40).trim() || "note";
-      const prefix = options.taskNewsDraft ? "NewsDraft_Prompt_" : (options.taskGoogleSlides ? "Slide_1Page_Prompt_" : "Prompt_AI_Analysis_");
-      downloadBlob(prompt, `${prefix}${safeTitle}.txt`, "text/plain;charset=utf-8");
-
-      toast("プロンプトをテキストファイルとしてダウンロードしました ✦");
-    } else if (target.type === 'folder') {
-      const folderNotes = notes.filter(n => getFolder(n) === target.folderName);
-      if (folderNotes.length === 0) return toast(`フォルダ「${target.folderName}」にノートがありません`);
-
-      const prompt = buildBulkAnalysisPrompt(folderNotes, {
-        allTitles: options.includeAll,
-        taskBacklink: options.taskBacklink,
-        taskStructure: options.taskStructure,
-        taskNewsDraft: options.taskNewsDraft,
-        taskDeepDiveScreening: options.taskDeepDiveScreening,
-        taskGoogleSlides: options.taskGoogleSlides,
-        targetName: target.folderName,
-      });
-
-      if (options.copyOnly) {
-        await copyToClipboard(prompt, `フォルダ「${target.folderName}」用のプロンプトをコピーしました 📋 (${folderNotes.length}件)`);
-        return;
-      }
-
-      const safeFolderName = (target.folderName || "folder").replace(/[\\/:*?"<>|\r\n\t]/g, "_").substring(0, 40).trim() || "folder";
-      const prefix = options.taskNewsDraft ? "NewsDraft_Prompt_" : (options.taskGoogleSlides ? "Slide_1Page_Prompt_" : "Bulk_Prompt_");
-      downloadBlob(prompt, `${prefix}${safeFolderName}.txt`, "text/plain;charset=utf-8");
-      
-      toast(`フォルダ「${target.folderName}」用のプロンプトをダウンロードしました（${folderNotes.length}件） ✦`);
-    } else if (target.type === 'major') {
-      const majorNotes = notes.filter(n => parseCategory(getFolder(n)).major === target.majorName);
-      if (majorNotes.length === 0) return toast(`大項目「${target.majorName}」にノートがありません`);
-
-      const prompt = buildBulkAnalysisPrompt(majorNotes, {
-        allTitles: options.includeAll,
-        taskBacklink: options.taskBacklink,
-        taskStructure: options.taskStructure,
-        taskNewsDraft: options.taskNewsDraft,
-        taskDeepDiveScreening: options.taskDeepDiveScreening,
-        taskGoogleSlides: options.taskGoogleSlides,
-        targetName: `大項目「${target.majorName}」`,
-      });
-
-      if (options.copyOnly) {
-        await copyToClipboard(prompt, `大項目「${target.majorName}」用のプロンプトをコピーしました 📋 (${majorNotes.length}件)`);
-        return;
-      }
-
-      const safeMajorName = (target.majorName || "major").replace(/[\\/:*?"<>|\r\n\t]/g, "_").substring(0, 40).trim() || "major";
-      const prefix = options.taskNewsDraft ? "NewsDraft_Prompt_Major_" : (options.taskGoogleSlides ? "Slide_1Page_Prompt_Major_" : "Bulk_Prompt_Major_");
-      downloadBlob(prompt, `${prefix}${safeMajorName}.txt`, "text/plain;charset=utf-8");
-      
-      toast(`大項目「${target.majorName}」用のプロンプトをダウンロードしました（${majorNotes.length}件） ✦`);
+    } catch (e: any) {
+      console.error("handleExternalAiExport error:", e);
+      toast("出力に失敗しました: " + (e?.message || ""));
+      setExternalExportTarget(null);
     }
   };
 
@@ -10467,6 +10527,7 @@ ${notesText}`;
           isOpen={externalExportTarget !== null}
           onClose={() => setExternalExportTarget(null)}
           onExport={handleExternalAiExport}
+          onRefreshNotes={syncFromServer}
           onDownloadTextOnly={
             externalExportTarget.type === 'folder'
               ? () => handleDownloadFolderNotesSidebar(externalExportTarget.folderName)
