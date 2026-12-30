@@ -192,7 +192,19 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
   const step2Ref = useRef<HTMLDivElement>(null);
   const pasteRef = useRef<HTMLTextAreaElement>(null);
 
-  // Persist links
+  // Persist links locally and synchronize with Google Spreadsheet
+  const saveLinksToSs = async (currentLinks: CausalLink[]) => {
+    if (!apiPost) return;
+    try {
+      await apiPost({
+        action: "saveCausalLinks",
+        links: currentLinks
+      });
+    } catch (err) {
+      console.warn("Failed to save causal links to spreadsheet:", err);
+    }
+  };
+
   useEffect(() => {
     try {
       localStorage.setItem("cn_causal_links_cache", JSON.stringify(links));
@@ -813,7 +825,9 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
       setExtractStatus(`取り込める新しいリンクがありませんでした（重複スキップ ${skippedDuplicates}件）`);
       return;
     }
-    setLinks(prev => [...added, ...prev]);
+    const updated = [...added, ...links];
+    setLinks(updated);
+    saveLinksToSs(updated);
     setExtractStatus(
       `外部AIの結果を取り込みました: 追加 ${added.length}件 / 重複スキップ ${skippedDuplicates}件 / 除外・不正 ${
         excluded.size + parsed.issues.length
@@ -827,7 +841,9 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
 
   const hasSample = links.some(l => l.origin === "sample" || l.id.startsWith("cl-"));
   const handleRemoveSamples = () => {
-    setLinks(prev => prev.filter(l => !(l.origin === "sample" || l.id.startsWith("cl-"))));
+    const updated = links.filter(l => !(l.origin === "sample" || l.id.startsWith("cl-")));
+    setLinks(updated);
+    saveLinksToSs(updated);
   };
 
   // ヘッダーからのワンタップ操作
@@ -840,7 +856,7 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
     const ok = await copyText(externalPrompt);
     setExtractStatus(
       ok
-        ? `プロンプトをコピーしました（${selectedNotes.length}件・${externalPrompt.length.toLocaleString()}文字）。外部AIに貼り付けて実行し、結果は「結果を入力」へ`
+        ? `プロンプトをコピーしました（${selectedNotes.length}件・${externalPrompt.length.toLocaleString()}文字）。外部AIに貼り付けて実行し、結果は公式サイト等の「結果を入力」へ`
         : "自動コピーに失敗しました。表示された枠を長押しして全選択→コピーしてください"
     );
     setTimeout(() => step1Ref.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 80);
@@ -913,7 +929,9 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
         setExtractStatus(`新しい因果リンクはありませんでした（重複スキップ ${skippedDuplicates}件）`);
         return;
       }
-      setLinks(prev => [...added, ...prev]);
+      const updated = [...added, ...links];
+      setLinks(updated);
+      saveLinksToSs(updated);
       setExtractStatus(
         `成功: ${added.length}件の因果リンクを追加しました（重複スキップ ${skippedDuplicates}件 / 不正 ${result.issues.length}件）`
       );
@@ -948,7 +966,9 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
       return;
     }
 
-    setLinks(prev => [item, ...prev]);
+    const updated = [item, ...links];
+    setLinks(updated);
+    saveLinksToSs(updated);
     setNewSource("");
     setNewTarget("");
     setNewReason("");
@@ -956,7 +976,9 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
   };
 
   const handleDeleteLink = (id: string) => {
-    setLinks(prev => prev.filter(l => l.id !== id));
+    const updated = links.filter(l => l.id !== id);
+    setLinks(updated);
+    saveLinksToSs(updated);
   };
 
   // Markdown Report Generator
