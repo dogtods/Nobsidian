@@ -981,6 +981,29 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
     saveLinksToSs(updated);
   };
 
+  const handleSyncAllLinksToSs = async () => {
+    if (!apiPost) {
+      onToast?.("GAS（API）が設定されていません。");
+      return;
+    }
+    setIsSyncingWithSs(true);
+    try {
+      const res = await apiPost({
+        action: "saveCausalLinks",
+        links: links
+      });
+      if (res && res.success) {
+        onToast?.(`✔ 現在の因果リンク ${links.length}件をスプレッドシートに一括保存しました！`);
+      } else {
+        throw new Error(res?.error || "保存に失敗しました");
+      }
+    } catch (err: any) {
+      onToast?.("スプレッドシートへの一括保存に失敗しました: " + (err?.message || ""));
+    } finally {
+      setIsSyncingWithSs(false);
+    }
+  };
+
   // Markdown Report Generator
   const generateMarkdownReport = () => {
     let md = `# 📊 因果リンク週次差分レポート\n\n`;
@@ -1967,6 +1990,24 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
         {/* Tab 4: External AI */}
         {activeTab === "external" && (
           <div className="space-y-6 max-w-4xl mx-auto">
+
+            {/* Bulk Save / Sync to Spreadsheet */}
+            <div className="bg-emerald-950/30 border border-emerald-500/30 rounded-xl p-4 flex items-center justify-between gap-4">
+              <div>
+                <h4 className="text-xs font-bold text-emerald-300">スプレッドシートへの一括保存・同期</h4>
+                <p className="text-[11px] text-[var(--subtle)] mt-0.5">
+                  すでに取り込んでいるすべての因果リンク（全 {links.length}件）をGoogleスプレッドシートへ一括で保存します。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleSyncAllLinksToSs}
+                disabled={isSyncingWithSs}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer flex items-center gap-1.5 shrink-0 transition-all disabled:opacity-50 shadow-md"
+              >
+                <span>{isSyncingWithSs ? "保存中..." : `💾 すべての因果リンク(${links.length}件)を保存`}</span>
+              </button>
+            </div>
 
             {/* Step 1 */}
             <div ref={step1Ref} className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5 space-y-4">
