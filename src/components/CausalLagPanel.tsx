@@ -37,7 +37,8 @@ import {
   Copy,
   Download,
   RefreshCw,
-  Check
+  Check,
+  Network
 } from "lucide-react";
 
 interface Props {
@@ -46,6 +47,7 @@ interface Props {
   apiPost?: (body: any) => Promise<any>;
   onToast?: (msg: string) => void;
   onUpdateLink?: (link: CausalLink) => void;
+  onOpenNetworkForTerm?: (term: string) => void;
 }
 
 const VERDICT_CLS: Record<Verdict, string> = {
@@ -144,7 +146,7 @@ const OverlayChart: React.FC<{
 
 /* ---------------- Main Panel Component ---------------- */
 
-const CausalLagPanel: React.FC<Props> = ({ links, notes, apiPost, onToast, onUpdateLink }) => {
+const CausalLagPanel: React.FC<Props> = ({ links, notes, apiPost, onToast, onUpdateLink, onOpenNetworkForTerm }) => {
   const [analysisType, setAnalysisType] = useState<"causal" | "keyword-pair" | "scan">("scan");
   const [mode, setMode] = useState<MatchMode>("keywords");
   const [pre, setPre] = useState<Preprocess>("diff");
@@ -794,9 +796,22 @@ const CausalLagPanel: React.FC<Props> = ({ links, notes, apiPost, onToast, onUpd
 
           {(analysisType === "causal" && edges.length > 0) || (analysisType === "keyword-pair" && keywordA && keywordB) ? (
             <>
-              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[var(--muted)] pt-2">
-                <span><span className="text-emerald-400 font-bold">A</span> {sourceName}：{analysis.totalA}件・{analysis.nzA}週に登場</span>
-                <span><span className="text-blue-400 font-bold">B</span> {targetName}：{analysis.totalB}件・{analysis.nzB}週に登場</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[var(--muted)]">
+                  <span><span className="text-emerald-400 font-bold">A</span> {sourceName}：{analysis.totalA}件・{analysis.nzA}週に登場</span>
+                  <span><span className="text-blue-400 font-bold">B</span> {targetName}：{analysis.totalB}件・{analysis.nzB}週に登場</span>
+                </div>
+                {onOpenNetworkForTerm && sourceName && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenNetworkForTerm(sourceName)}
+                    className="px-2.5 py-1 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 rounded text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                    title="このキーワードに関連するインタラクティブ因果ネットワーク図へ切り替え"
+                  >
+                    <Network className="w-3.5 h-3.5" />
+                    <span>ネットワーク図で確認</span>
+                  </button>
+                )}
               </div>
 
               {analysis.status === "insufficient" ? (

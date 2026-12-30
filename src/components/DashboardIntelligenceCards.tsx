@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { ArrowRight, BookOpen, Brain, Compass, GitBranch, Map as MapIcon, Sparkles, Target } from "lucide-react";
+import { ArrowRight, BookOpen, Brain, Compass, GitBranch, Map as MapIcon, Network, Sparkles, Target } from "lucide-react";
 import { DeepDivePriority, LearningQuestion, Note, ReviewState } from "../types";
 import { CausalLink, computeWeeklyCausalDiffs, DUMMY_CAUSAL_LINKS, migrateLinks } from "../utils/causalDiffUtils";
 import { getStoredAnalyses, getStoredDecisions, getStoredReviews } from "../utils/deepDiveUtils";
@@ -8,7 +8,7 @@ interface DashboardIntelligenceCardsProps {
   notes: Note[];
   deepDivePriorityMap: { [noteId: string]: DeepDivePriority };
   refreshToken: string;
-  onOpenCausalDiff: (focusTitle?: string | null) => void;
+  onOpenCausalDiff: (focusTitle?: string | null, initialTab?: "all-weeks" | "network" | "external" | "lag") => void;
   onOpenCausalMap: (links: CausalLink[]) => void;
   onOpenLearningModal: () => void;
   onOpenDeepDiveForNote: (noteId: string) => void;
@@ -308,22 +308,32 @@ export default function DashboardIntelligenceCards({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-3 gap-1.5">
           <button
             type="button"
-            onClick={() => onOpenCausalDiff(null)}
-            className="text-center py-2 px-2 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-bold rounded-lg cursor-pointer transition-colors flex items-center justify-center gap-1"
+            onClick={() => onOpenCausalDiff(null, "all-weeks")}
+            className="text-center py-2 px-1.5 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-bold rounded-lg cursor-pointer transition-colors flex items-center justify-center gap-1"
           >
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span>因果リンク分析</span>
+            <span className="truncate">因果分析</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenCausalDiff(null, "network")}
+            className="text-center py-2 px-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold rounded-lg cursor-pointer transition-colors flex items-center justify-center gap-1"
+            title="インタラクティブ因果ネットワーク図へ切り替え"
+          >
+            <Network className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">ネットワーク図</span>
           </button>
           <button
             type="button"
             onClick={() => onOpenCausalMap(causalSummary.links)}
-            className="text-center py-2 px-2 bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 text-[11px] font-bold rounded-lg cursor-pointer transition-colors flex items-center justify-center gap-1"
+            className="text-center py-2 px-1.5 bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 text-[11px] font-bold rounded-lg cursor-pointer transition-colors flex items-center justify-center gap-1"
+            title="全画面の俯瞰・探索マップを開く"
           >
             <MapIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>因果マップ</span>
+            <span className="truncate">因果マップ</span>
           </button>
         </div>
       </div>

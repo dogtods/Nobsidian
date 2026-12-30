@@ -3,614 +3,408 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import { Note } from "../types";
-import { CausalLink } from "../utils/causalDiffUtils";
-import { X, Sparkles, Filter, ArrowRight, Calendar, Tag, ShieldCheck, HelpCircle } from "lucide-react";
+import { CausalLink, DUMMY_CAUSAL_LINKS } from "../utils/causalDiffUtils";
+import { getFolderFromColumnN, getFolderFromKeywords } from "../utils/graphDataParser";
+import InteractiveCausalNetwork from "./InteractiveCausalNetwork";
+import { MermaidViewer } from "./MermaidViewer";
+import {
+  ArrowRight,
+  Calendar,
+  Copy,
+  FileText,
+  GitBranch,
+  LayoutGrid,
+  Network,
+  Orbit,
+  Search,
+  Sparkles,
+  X
+} from "lucide-react";
 
-export interface CausalMapNode {
-  id: string;
-  label: string;
-  category: string;
-  period: string;
-  weight: number;
-}
-
-export interface CausalMapEdge {
-  id: string;
-  source: string;
-  target: string;
-  polarity: '+' | '-' | '?';
-  confidence: number | null;
-  lag_days: number | null;
-  primary_reason_id: string;
-  reason_ids: string[];
-  period: string;
-  rawLink: CausalLink;
-}
-
-export interface CausalMapReason {
-  id: string;
-  reason_tag: string;
-  summary: string;
-  evidence_refs: string[];
-  status: 'verified' | 'unverified';
-  updated_at: number;
-}
-
-export interface CausalMapCategory {
-  id: string;
-  name: string;
-}
+export type CausalMapViewMode = "network" | "radial" | "mermaid" | "list";
 
 interface CausalMapModalProps {
   isOpen: boolean;
   onClose: () => void;
   links: CausalLink[];
   notes: Note[];
+  initialViewMode?: CausalMapViewMode;
+  initialFolderFilter?: string;
+  initialSearchQuery?: string;
+  onInspectArticle?: (link: CausalLink) => void;
 }
 
-// サンプルデータ（実データ0件の時）
-const MOCK_CATEGORIES: CausalMapCategory[] = [
-  { id: "cat-1", name: "AI・半導体" },
-  { id: "cat-2", name: "エネルギー" },
-  { id: "cat-3", name: "サプライチェーン" }
-];
-
-const MOCK_NODES: CausalMapNode[] = [
-  { id: "n1", label: "生成AI普及", category: "AI・半導体", period: "2026-W42", weight: 5 },
-  { id: "n2", label: "電力需要急増", category: "エネルギー", period: "2026-W42", weight: 6 },
-  { id: "n3", label: "地熱・自営電源", category: "エネルギー", period: "2026-W42", weight: 3 },
-  { id: "n4", label: "半導体不足", category: "AI・半導体", period: "2026-W41", weight: 4 },
-  { id: "n5", label: "サプライチェーン再構築", category: "サプライチェーン", period: "2026-W41", weight: 4 },
-  { id: "n6", label: "物流コスト高騰", category: "サプライチェーン", period: "2026-W40", weight: 2 },
-  { id: "n7", label: "CO2排出規制", category: "エネルギー", period: "2026-W40", weight: 3 },
-  { id: "n8", label: "次世代チップ量産", category: "AI・半導体", period: "2026-W43", weight: 5 }
-];
-
-const MOCK_REASONS: CausalMapReason[] = [
-  { id: "r1", reason_tag: "電力消費", summary: "LLMの学習・推論負荷による電力急増", evidence_refs: ["論文A", "日経記事"], status: "verified", updated_at: Date.now() },
-  { id: "r2", reason_tag: "系統制約", summary: "既存送電網の容量限界と対策", evidence_refs: ["業界レポート"], status: "unverified", updated_at: Date.now() },
-  { id: "r3", reason_tag: "調達リスク", summary: "地政学リスクによる素材調達の滞り", evidence_refs: ["Q3決算"], status: "verified", updated_at: Date.now() },
-  { id: "r4", reason_tag: "環境基準", summary: "国際的な脱炭素義務の強化", evidence_refs: ["COP声明"], status: "unverified", updated_at: Date.now() }
-];
-
-const MOCK_EDGES: CausalMapEdge[] = [
-  { id: "e1", source: "n1", target: "n2", polarity: "+", confidence: 0.92, lag_days: 14, primary_reason_id: "r1", reason_ids: ["r1"], period: "2026-W42", rawLink: {} as any },
-  { id: "e2", source: "n2", target: "n3", polarity: "+", confidence: 0.85, lag_days: 30, primary_reason_id: "r2", reason_ids: ["r1", "r2"], period: "2026-W42", rawLink: {} as any },
-  { id: "e3", source: "n3", target: "n7", polarity: "-", confidence: 0.78, lag_days: null, primary_reason_id: "r4", reason_ids: ["r4"], period: "2026-W40", rawLink: {} as any },
-  { id: "e4", source: "n4", target: "n5", polarity: "+", confidence: 0.95, lag_days: 7, primary_reason_id: "r3", reason_ids: ["r3"], period: "2026-W41", rawLink: {} as any },
-  { id: "e5", source: "n5", target: "n6", polarity: "+", confidence: 0.65, lag_days: null, primary_reason_id: "r3", reason_ids: ["r3"], period: "2026-W40", rawLink: {} as any },
-  { id: "e6", source: "n1", target: "n8", polarity: "+", confidence: 0.90, lag_days: 60, primary_reason_id: "r1", reason_ids: ["r1"], period: "2026-W43", rawLink: {} as any }
-];
-
-function convertLinksToCausalMapData(links: CausalLink[], notes: Note[]) {
-  if (!links || links.length === 0) {
-    return {
-      nodes: MOCK_NODES,
-      edges: MOCK_EDGES,
-      reasons: MOCK_REASONS,
-      categories: MOCK_CATEGORIES,
-      isSample: true
-    };
+function resolveLinkFolder(link: CausalLink, notes: Note[], colSource: "D" | "N"): string {
+  let note: Note | undefined;
+  if (link.articleId) {
+    note = notes.find((n) => String(n.id) === String(link.articleId));
   }
-
-  const nodeMap = new Map<string, CausalMapNode>();
-  const edgeList: CausalMapEdge[] = [];
-  const reasonList: CausalMapReason[] = [];
-  const catSet = new Set<string>();
-
-  catSet.add("未分類");
-
-  links.forEach((l, idx) => {
-    const s = (l.source || "").trim();
-    const t = (l.target || "").trim();
-    if (!s || !t) return;
-
-    const cat = "未分類";
-
-    if (!nodeMap.has(s)) {
-      nodeMap.set(s, {
-        id: `node-${s}`,
-        label: s,
-        category: cat,
-        period: l.periodKey || "不明",
-        weight: 1
-      });
-    } else {
-      nodeMap.get(s)!.weight += 1;
+  if (!note && link.articleTitle) {
+    const clean = link.articleTitle.trim().toLowerCase();
+    if (clean) {
+      note =
+        notes.find((n) => n.title && n.title.trim().toLowerCase() === clean) ||
+        notes.find(
+          (n) =>
+            n.title &&
+            (n.title.toLowerCase().includes(clean) || clean.includes(n.title.toLowerCase()))
+        );
     }
-
-    if (!nodeMap.has(t)) {
-      nodeMap.set(t, {
-        id: `node-${t}`,
-        label: t,
-        category: cat,
-        period: l.periodKey || "不明",
-        weight: 1
-      });
-    } else {
-      nodeMap.get(t)!.weight += 1;
+  }
+  if (note) {
+    const f = colSource === "N" ? getFolderFromColumnN(note) : getFolderFromKeywords(note.keywords);
+    if (f) return f;
+  }
+  if (link.origin === "sample") {
+    if (
+      link.source.includes("半導体") ||
+      link.target.includes("半導体") ||
+      link.source.includes("AI") ||
+      link.target.includes("AI")
+    ) {
+      return "AI・半導体";
     }
-
-    const reasonText = l.reason || "因果関係の説明なし";
-    const reasonId = `r-${idx}`;
-    const tag = s.slice(0, 4) + "起因";
-    const summary = reasonText.length > 50 ? reasonText.slice(0, 47) + "..." : reasonText;
-
-    reasonList.push({
-      id: reasonId,
-      reason_tag: tag,
-      summary,
-      evidence_refs: l.articleTitle ? [l.articleTitle] : [l.periodKey || "不明"],
-      status: l.origin === "manual" ? "verified" : "unverified",
-      updated_at: l.updatedAt || Date.now()
-    });
-
-    const polarity: '+' | '-' | '?' = reasonText.includes("減少") || reasonText.includes("低下") || reasonText.includes("抑制") || reasonText.includes("下方") ? '-' : '+';
-
-    edgeList.push({
-      id: `e-${idx}`,
-      source: `node-${s}`,
-      target: `node-${t}`,
-      polarity,
-      confidence: null,
-      lag_days: null,
-      primary_reason_id: reasonId,
-      reason_ids: [reasonId],
-      period: l.periodKey || "不明",
-      rawLink: l
-    });
-  });
-
-  const categories: CausalMapCategory[] = Array.from(catSet).map((c, i) => ({
-    id: `cat-${i}`,
-    name: c
-  }));
-
-  return {
-    nodes: Array.from(nodeMap.values()),
-    edges: edgeList,
-    reasons: reasonList,
-    categories,
-    isSample: false
-  };
+    if (link.source.includes("電力") || link.target.includes("電力") || link.source.includes("地熱")) {
+      return "エネルギー・電力";
+    }
+    return "サンプル";
+  }
+  return "未分類";
 }
 
-export default function CausalMapModal({ isOpen, onClose, links, notes }: CausalMapModalProps) {
-  const [activeCategory, setActiveCategory] = useState<string>("すべて");
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-  const [nodeCategories, setNodeCategories] = useState<Record<string, string>>({});
+export default function CausalMapModal({
+  isOpen,
+  onClose,
+  links,
+  notes,
+  initialViewMode = "network",
+  initialFolderFilter = "すべて",
+  initialSearchQuery = "",
+  onInspectArticle
+}: CausalMapModalProps) {
+  const [viewMode, setViewMode] = useState<CausalMapViewMode>(initialViewMode);
   const [dateSortOrder, setDateSortOrder] = useState<"desc" | "asc">("desc");
+  const [listSearch, setListSearch] = useState(initialSearchQuery || "");
+  const [listFolder, setListFolder] = useState(initialFolderFilter || "すべて");
+  const [copiedMermaid, setCopiedMermaid] = useState(false);
+
+  const folderColumnSource: "D" | "N" = useMemo(() => {
+    try {
+      return localStorage.getItem("cn_folder_column_source") === "N" ? "N" : "D";
+    } catch {
+      return "D";
+    }
+  }, []);
+
+  const isSample = !links || links.length === 0;
+  const activeLinks = useMemo(
+    () => (isSample ? DUMMY_CAUSAL_LINKS : links),
+    [isSample, links]
+  );
 
   const sortedLinks = useMemo(() => {
-    if (!links) return [];
-    return [...links].sort((a, b) => {
+    return [...activeLinks].sort((a, b) => {
       const pA = a.periodKey || "";
       const pB = b.periodKey || "";
-      return dateSortOrder === "desc" ? pB.localeCompare(pA) : pA.localeCompare(pB);
+      if (pA !== pB) {
+        return dateSortOrder === "desc" ? pB.localeCompare(pA) : pA.localeCompare(pB);
+      }
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
     });
-  }, [links, dateSortOrder]);
+  }, [activeLinks, dateSortOrder]);
 
-  const mapData = useMemo(() => convertLinksToCausalMapData(sortedLinks, notes), [sortedLinks, notes]);
+  const enrichedSortedLinks = useMemo(
+    () =>
+      sortedLinks.map((l) => ({
+        link: l,
+        folder: resolveLinkFolder(l, notes, folderColumnSource)
+      })),
+    [sortedLinks, notes, folderColumnSource]
+  );
 
-  const nodes = useMemo(() => {
-    return mapData.nodes.map(n => ({
-      ...n,
-      category: nodeCategories[n.id] || n.category
-    }));
-  }, [mapData.nodes, nodeCategories]);
+  const folderNames = useMemo(() => {
+    const map = new Map<string, number>();
+    enrichedSortedLinks.forEach((item) => {
+      map.set(item.folder, (map.get(item.folder) || 0) + 1);
+    });
+    return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
+  }, [enrichedSortedLinks]);
 
-  const categories = useMemo(() => {
-    const set = new Set<string>();
-    nodes.forEach(n => set.add(n.category || "未分類"));
-    return ["すべて", ...Array.from(set)];
-  }, [nodes]);
+  const filteredListItems = useMemo(() => {
+    const q = listSearch.trim().toLowerCase();
+    return enrichedSortedLinks.filter(({ link, folder }) => {
+      if (listFolder !== "すべて" && folder !== listFolder) return false;
+      if (!q) return true;
+      return (
+        link.source.toLowerCase().includes(q) ||
+        link.target.toLowerCase().includes(q) ||
+        (link.reason && link.reason.toLowerCase().includes(q)) ||
+        (link.articleTitle && link.articleTitle.toLowerCase().includes(q)) ||
+        folder.toLowerCase().includes(q)
+      );
+    });
+  }, [enrichedSortedLinks, listFolder, listSearch]);
 
-  const edges = mapData.edges;
-  const reasonsMap = useMemo(() => {
-    const m = new Map<string, CausalMapReason>();
-    mapData.reasons.forEach(r => m.set(r.id, r));
-    return m;
-  }, [mapData.reasons]);
+  const mermaidCode = useMemo(() => {
+    const target = filteredListItems.map((i) => i.link);
+    if (target.length === 0) return "flowchart LR\n  Empty[表示できる因果リンクがありません]";
 
-  const filteredNodes = useMemo(() => {
-    if (activeCategory === "すべて") return nodes;
-    return nodes.filter(n => (n.category || "未分類") === activeCategory);
-  }, [nodes, activeCategory]);
+    const termToId = new Map<string, string>();
+    let idCounter = 1;
+    const getId = (term: string) => {
+      const t = term.trim();
+      if (!termToId.has(t)) termToId.set(t, `n_${idCounter++}`);
+      return termToId.get(t)!;
+    };
 
-  const filteredNodeIds = useMemo(() => new Set(filteredNodes.map(n => n.id)), [filteredNodes]);
+    let code =
+      "%%{init: {'theme': 'dark', 'themeVariables': { 'primaryColor': '#1f6feb', 'primaryTextColor': '#ffffff', 'primaryBorderColor': '#58a6ff', 'lineColor': '#58a6ff', 'textColor': '#ffffff', 'background': '#0d1117', 'mainBkg': '#0d1117', 'edgeLabelBackground':'#0d1117', 'fontSize': '15px' }}}%%\nflowchart LR\n";
 
-  const filteredEdges = useMemo(() => {
-    return edges.filter(e => filteredNodeIds.has(e.source) && filteredNodeIds.has(e.target));
-  }, [edges, filteredNodeIds]);
+    const added = new Set<string>();
+    target.forEach((l) => {
+      if (!l.source || !l.target) return;
+      const sId = getId(l.source);
+      const tId = getId(l.target);
+      const k = `${sId}->${tId}`;
+      if (added.has(k)) return;
+      added.add(k);
 
-  // Compute node positions on a gorgeous circular / grid network layout
-  const nodePositions = useMemo(() => {
-    const pos = new Map<string, { x: number; y: number }>();
-    const total = filteredNodes.length;
-    if (total === 0) return pos;
-
-    const width = 900;
-    const height = 650;
-    const centerX = width / 2;
-    const centerY = height / 2;
-    const radius = Math.min(width, height) * 0.36;
-
-    filteredNodes.forEach((node, i) => {
-      const angle = (i / total) * 2 * Math.PI;
-      const r = radius * (0.8 + 0.2 * Math.min(1, (node.weight || 1) / 5));
-      const x = centerX + r * Math.cos(angle);
-      const y = centerY + r * Math.sin(angle);
-      pos.set(node.id, { x, y });
+      const safeS = l.source.replace(/["\n\r[\]]/g, " ");
+      const safeT = l.target.replace(/["\n\r[\]]/g, " ");
+      const label = l.reason ? l.reason.replace(/["\n\r|]/g, " ").slice(0, 18) : "";
+      code += label
+        ? `  ${sId}["${safeS}"] -->|${label}| ${tId}["${safeT}"]\n`
+        : `  ${sId}["${safeS}"] --> ${tId}["${safeT}"]\n`;
     });
 
-    return pos;
-  }, [filteredNodes]);
+    return code;
+  }, [filteredListItems]);
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-[#0d1117]/95 z-[1200] flex flex-col animate-[fadeIn_0.2s_ease-out] text-[var(--text)] select-none">
-      
+    <div className="fixed inset-0 bg-[#0d1117]/95 z-[1200] flex flex-col animate-[fadeIn_0.2s_ease-out] text-[var(--text)]">
       {/* Header */}
-      <div className="px-5 py-3 border-b border-[var(--border)] bg-[var(--surface)] flex justify-between items-center gap-3 shrink-0 shadow-md">
-        <div className="flex items-center gap-3">
+      <div className="px-4 sm:px-5 py-3 border-b border-[var(--border)] bg-[var(--surface)] flex flex-wrap justify-between items-center gap-3 shrink-0 shadow-md">
+        <div className="flex items-center gap-3 min-w-0">
           <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-400 font-bold flex items-center gap-2">
             <Sparkles className="w-5 h-5 shrink-0" />
-            <span className="text-base font-bold text-[var(--bright)]">因果ネットワーク図（俯瞰・探索マップ）</span>
+            <span className="text-sm sm:text-base font-bold text-[var(--bright)] truncate">
+              因果リンク 俯瞰・探索マップ
+            </span>
           </div>
-          {mapData.isSample ? (
-            <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40">
+          {isSample ? (
+            <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40 shrink-0">
               サンプル表示
             </span>
           ) : (
-            <span className="text-[10px] px-2.5 py-1 rounded-md bg-emerald-950/60 text-emerald-300 font-bold border border-emerald-500/30 flex items-center gap-1.5">
+            <span className="text-[10px] px-2.5 py-1 rounded-md bg-emerald-950/60 text-emerald-300 font-bold border border-emerald-500/30 flex items-center gap-1.5 shrink-0">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-              <span>実データ反映中 ({links.length}件のリンク)</span>
+              <span>実データ反映中 ({activeLinks.length}件)</span>
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-2.5">
+        {/* View Mode Switcher */}
+        <div className="flex flex-wrap items-center gap-1.5 bg-[#0d1117] p-1 rounded-lg border border-[var(--border2)]">
           <button
             type="button"
-            onClick={() => setDateSortOrder(prev => prev === "desc" ? "asc" : "desc")}
-            className="px-3 py-1.5 bg-[#21262d] hover:bg-[#30363d] text-xs text-gray-200 rounded-md border border-[var(--border2)] transition-colors cursor-pointer font-medium flex items-center gap-1.5 shadow-xs"
-            title="期間・日付のソート順を切替"
+            onClick={() => setViewMode("network")}
+            className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
+              viewMode === "network"
+                ? "bg-emerald-600 text-white shadow-sm"
+                : "text-[var(--muted)] hover:text-white"
+            }`}
           >
-            <Calendar className="w-3.5 h-3.5 text-emerald-400" />
-            <span>日付ソート: {dateSortOrder === "desc" ? "新しい順 ▼" : "古い順 ▲"}</span>
+            <Network className="w-3.5 h-3.5" />
+            <span>インタラクティブネットワーク図</span>
           </button>
-
-          {(selectedNodeId || selectedEdgeId) && (
-            <button
-              onClick={() => { setSelectedNodeId(null); setSelectedEdgeId(null); }}
-              className="px-3 py-1.5 bg-[#21262d] hover:bg-[#30363d] text-xs text-[var(--bright)] rounded-md border border-[var(--border2)] transition-colors cursor-pointer font-bold"
-            >
-              選択クリア
-            </button>
-          )}
-
-          <div
-            onClick={onClose}
-            className="p-2 text-[var(--muted)] hover:text-white cursor-pointer transition-colors rounded-lg hover:bg-white/5"
-            title="閉じる"
+          <button
+            type="button"
+            onClick={() => setViewMode("radial")}
+            className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
+              viewMode === "radial"
+                ? "bg-sky-600 text-white shadow-sm"
+                : "text-[var(--muted)] hover:text-white"
+            }`}
           >
-            <X className="w-5 h-5" />
-          </div>
-        </div>
-      </div>
-
-      {/* Category Tabs */}
-      <div className="px-5 py-2.5 bg-[#161b22] border-b border-[var(--border)] flex items-center gap-2 overflow-x-auto shrink-0">
-        <span className="text-xs text-[var(--muted)] font-semibold flex items-center gap-1 shrink-0 mr-1">
-          <Filter className="w-3.5 h-3.5" /> フィルター:
-        </span>
-        {categories.map(cat => {
-          const isSel = activeCategory === cat;
-          return (
-            <button
-              key={cat}
-              onClick={() => { setActiveCategory(cat); setSelectedNodeId(null); setSelectedEdgeId(null); }}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
-                isSel ? "bg-emerald-600 text-white shadow-md" : "bg-[#21262d] text-[var(--subtle)] hover:bg-[#30363d]"
-              }`}
-            >
-              <span>{cat}</span>
-              <span className="text-[10px] px-1.5 py-0.2 rounded bg-black/30">
-                {cat === "すべて" ? filteredNodes.length : filteredNodes.filter(n => (n.category || "未分類") === cat).length} 件
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Main Canvas & Detail View */}
-      <div className="flex-1 flex overflow-hidden relative bg-[#090d12]">
-        
-        {/* SVG Network Canvas */}
-        <div className="flex-1 relative overflow-auto flex items-center justify-center p-4">
-          <svg className="w-full h-full min-w-[700px] min-h-[550px]" viewBox="0 0 900 650">
-            <defs>
-              <marker
-                id="arrow"
-                viewBox="0 0 10 10"
-                refX="22"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="#58a6ff" />
-              </marker>
-              <marker
-                id="arrow-sel"
-                viewBox="0 0 10 10"
-                refX="22"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
-              </marker>
-            </defs>
-
-            {/* Background grid dots */}
-            <pattern id="grid" width="30" height="30" patternUnits="userSpaceOnUse">
-              <circle cx="2" cy="2" r="1" fill="#30363d" opacity="0.6" />
-            </pattern>
-            <rect width="100%" height="100%" fill="url(#grid)" />
-
-            {/* Edges */}
-            {filteredEdges.map(edge => {
-              const sPos = nodePositions.get(edge.source);
-              const tPos = nodePositions.get(edge.target);
-              if (!sPos || !tPos) return null;
-
-              const isSel = selectedEdgeId === edge.id;
-              const isConnected = selectedNodeId === edge.source || selectedNodeId === edge.target;
-              const isDimmed = (selectedNodeId !== null && !isConnected) || (selectedEdgeId !== null && !isSel);
-              const primaryReason = reasonsMap.get(edge.primary_reason_id);
-
-              const midX = (sPos.x + tPos.x) / 2;
-              const midY = (sPos.y + tPos.y) / 2;
-
-              return (
-                <g key={edge.id} className="cursor-pointer transition-all" onClick={() => setSelectedEdgeId(edge.id === selectedEdgeId ? null : edge.id)}>
-                  <line
-                    x1={sPos.x}
-                    y1={sPos.y}
-                    x2={tPos.x}
-                    y2={tPos.y}
-                    stroke={isSel ? "#34d399" : isConnected ? "#58a6ff" : "#30363d"}
-                    strokeWidth={isSel || isConnected ? 3 : 1.5}
-                    strokeOpacity={isDimmed ? 0.2 : 0.85}
-                    markerEnd={isSel ? "url(#arrow-sel)" : "url(#arrow)"}
-                  />
-                  {/* Reason label badge on edge */}
-                  {primaryReason && (
-                    <g transform={`translate(${midX}, ${midY})`} opacity={isDimmed ? 0.2 : 1}>
-                      <rect
-                        x={-40}
-                        y={-12}
-                        width={80}
-                        height={24}
-                        rx={6}
-                        fill="#161b22"
-                        stroke={isSel ? "#34d399" : "#30363d"}
-                        strokeWidth={1}
-                      />
-                      <text
-                        x={0}
-                        y={3}
-                        fill={isSel ? "#34d399" : "#8b949e"}
-                        fontSize={10}
-                        fontWeight="bold"
-                        textAnchor="middle"
-                      >
-                        {primaryReason.reason_tag} ({edge.polarity})
-                      </text>
-                    </g>
-                  )}
-                </g>
-              );
-            })}
-
-            {/* Nodes */}
-            {filteredNodes.map(node => {
-              const pos = nodePositions.get(node.id);
-              if (!pos) return null;
-
-              const isSel = selectedNodeId === node.id;
-              const isConnected = selectedEdgeId !== null ? (edges.find(e => e.id === selectedEdgeId)?.source === node.id || edges.find(e => e.id === selectedEdgeId)?.target === node.id) : false;
-              const isDimmed = (selectedNodeId !== null && !isSel && !edges.some(e => (e.source === selectedNodeId && e.target === node.id) || (e.target === selectedNodeId && e.source === node.id))) || (selectedEdgeId !== null && !isConnected);
-
-              const radius = Math.min(36, 24 + (node.weight || 1) * 2);
-
-              return (
-                <g
-                  key={node.id}
-                  transform={`translate(${pos.x}, ${pos.y})`}
-                  className="cursor-pointer transition-all"
-                  onClick={() => setSelectedNodeId(node.id === selectedNodeId ? null : node.id)}
-                  opacity={isDimmed ? 0.25 : 1}
-                >
-                  <circle
-                    r={radius}
-                    fill={isSel ? "#065f46" : "#1f6feb"}
-                    stroke={isSel ? "#34d399" : isConnected ? "#58a6ff" : "#30363d"}
-                    strokeWidth={isSel ? 3 : 2}
-                  />
-                  <text
-                    x={0}
-                    y={-4}
-                    fill="#ffffff"
-                    fontSize={11}
-                    fontWeight="bold"
-                    textAnchor="middle"
-                  >
-                    {node.label.length > 9 ? node.label.slice(0, 8) + "…" : node.label}
-                  </text>
-                  <text
-                    x={0}
-                    y={11}
-                    fill="#8b949e"
-                    fontSize={9}
-                    textAnchor="middle"
-                  >
-                    {node.period}
-                  </text>
-                </g>
-              );
-            })}
-          </svg>
-
-          {/* Canvas Floating Legend / Hint */}
-          <div className="absolute bottom-4 left-4 bg-[#161b22]/90 border border-[var(--border)] rounded-xl p-3 text-[11px] text-[var(--subtle)] shadow-xl pointer-events-none flex flex-col gap-1">
-            <div className="font-bold text-white flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-emerald-400" /> 操作ヒント
-            </div>
-            <div>• ノードや矢印線をクリックすると詳細を確認できます</div>
-            <div>• 丸の大きさは因果のつながり（頻度）を表します</div>
-          </div>
+            <Orbit className="w-3.5 h-3.5" />
+            <span>円形俯瞰図</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("mermaid")}
+            className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
+              viewMode === "mermaid"
+                ? "bg-purple-600 text-white shadow-sm"
+                : "text-[var(--muted)] hover:text-white"
+            }`}
+          >
+            <GitBranch className="w-3.5 h-3.5" />
+            <span>Mermaid図</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("list")}
+            className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
+              viewMode === "list"
+                ? "bg-amber-600 text-white shadow-sm"
+                : "text-[var(--muted)] hover:text-white"
+            }`}
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+            <span>一覧カード</span>
+          </button>
         </div>
 
-        {/* Detail Inspector Sidebar */}
-        {(selectedNodeId || selectedEdgeId) && (
-          <div className="w-full sm:w-[420px] bg-[#161b22] border-l border-[var(--border)] flex flex-col z-20 shadow-2xl animate-[slideUp_0.2s_ease-out]">
-            
-            <div className="p-4 border-b border-[var(--border)] flex justify-between items-center bg-[#12161c] shrink-0">
-              <span className="text-xs font-bold text-[var(--bright)] flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4 text-emerald-400" />
-                <span>因果要素・詳細インスペクター</span>
-              </span>
-              <button
-                onClick={() => { setSelectedNodeId(null); setSelectedEdgeId(null); }}
-                className="text-[var(--muted)] hover:text-white p-1 rounded-lg hover:bg-white/5 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="p-2 text-[var(--muted)] hover:text-white cursor-pointer transition-colors rounded-lg hover:bg-white/5"
+          title="閉じる"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
 
-            <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
-              {selectedNodeId && (() => {
-                const node = nodes.find(n => n.id === selectedNodeId);
-                if (!node) return null;
-                const connectedEdges = edges.filter(e => e.source === node.id || e.target === node.id);
-
-                return (
-                  <div className="space-y-4">
-                    <div>
-                      <div className="text-[10px] text-[var(--muted)] uppercase tracking-wider">選択された事象・キーワード</div>
-                      <div className="text-base font-bold text-white mt-1 flex items-center gap-2">
-                        <span className="w-3 h-3 rounded-full bg-blue-500"></span>
-                        {node.label}
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="bg-[#12161c] p-3 rounded-xl border border-[var(--border2)]">
-                        <div className="text-[10px] text-[var(--muted)]">検出時期</div>
-                        <div className="font-semibold text-[var(--bright)] mt-0.5">{node.period || "不明"}</div>
-                      </div>
-                      <div className="bg-[#12161c] p-3 rounded-xl border border-[var(--border2)]">
-                        <div className="text-[10px] text-[var(--muted)]">関連因果の数</div>
-                        <div className="font-semibold text-emerald-400 mt-0.5">{connectedEdges.length} 件のつながり</div>
-                      </div>
-                    </div>
-
-                    <div className="space-y-2 pt-2">
-                      <div className="text-xs font-bold text-[var(--bright)] flex items-center gap-1.5">
-                        <Tag className="w-3.5 h-3.5 text-blue-400" />
-                        <span>関連する因果エッジ一覧</span>
-                      </div>
-                      {connectedEdges.map(ce => {
-                        const sNode = nodes.find(n => n.id === ce.source);
-                        const tNode = nodes.find(n => n.id === ce.target);
-                        const reason = reasonsMap.get(ce.primary_reason_id);
-
-                        return (
-                          <div key={ce.id} className="bg-[#12161c] p-3 rounded-xl border border-[var(--border2)] space-y-2">
-                            <div className="flex items-center gap-1.5 font-bold text-white">
-                              <span className="text-emerald-400">{sNode?.label}</span>
-                              <span className="text-emerald-300">({ce.polarity})</span>
-                              <ArrowRight className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-                              <span className="text-blue-300">{tNode?.label}</span>
-                            </div>
-                            {reason && (
-                              <div className="text-[11px] text-[var(--subtle)] bg-[#161b22] p-2 rounded-lg border border-[var(--border2)]">
-                                <span className="font-bold text-purple-300">[{reason.reason_tag}]</span> {reason.summary}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {selectedEdgeId && (() => {
-                const edge = edges.find(e => e.id === selectedEdgeId);
-                if (!edge) return null;
-                const sNode = nodes.find(n => n.id === edge.source);
-                const tNode = nodes.find(n => n.id === edge.target);
-                const reason = reasonsMap.get(edge.primary_reason_id);
-                const link = edge.rawLink;
-
-                return (
-                  <div className="space-y-4">
-                    <div>
-                      <div className="text-[10px] text-[var(--muted)] uppercase tracking-wider">因果関係エッジ</div>
-                      <div className="text-sm font-bold text-white mt-1 flex items-center gap-2 flex-wrap">
-                        <span className="text-emerald-400">{sNode?.label}</span>
-                        <span className="text-emerald-300 font-bold">({edge.polarity})</span>
-                        <ArrowRight className="w-4 h-4 text-gray-400" />
-                        <span className="text-blue-300">{tNode?.label}</span>
-                      </div>
-                    </div>
-
-                    <div className="bg-[#12161c] p-3 rounded-xl border border-[var(--border2)] space-y-2">
-                      <div className="text-[10px] text-[var(--muted)]">メカニズム・理由</div>
-                      <div className="text-white font-medium leading-relaxed">
-                        {reason ? reason.summary : (link?.reason || "（説明なし）")}
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="bg-[#12161c] p-3 rounded-xl border border-[var(--border2)]">
-                        <div className="text-[10px] text-[var(--muted)]">検出期間</div>
-                        <div className="font-semibold text-[var(--bright)] mt-0.5">{edge.period || link?.periodKey || "不明"}</div>
-                      </div>
-                      <div className="bg-[#12161c] p-3 rounded-xl border border-[var(--border2)]">
-                        <div className="text-[10px] text-[var(--muted)]">ソース元</div>
-                        <div className="font-semibold text-purple-300 mt-0.5">{link?.articleTitle || "外部AIインポート"}</div>
-                      </div>
-                    </div>
-
-                    {link?.detailedInference && (
-                      <div className="bg-[#12161c] p-3 rounded-xl border border-[var(--border2)] space-y-1.5">
-                        <div className="text-[10px] text-purple-300 font-bold flex items-center gap-1">
-                          <Sparkles className="w-3.5 h-3.5" /> 専門的論理解明・図解
-                        </div>
-                        <div className="text-gray-300 whitespace-pre-wrap leading-relaxed text-[11px]">
-                          {link.detailedInference}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
-            </div>
-
-          </div>
+      {/* Main Content */}
+      <div className="flex-1 overflow-hidden flex flex-col p-3 sm:p-4 min-h-0">
+        {(viewMode === "network" || viewMode === "radial") && (
+          <InteractiveCausalNetwork
+            links={activeLinks}
+            notes={notes}
+            folderColumnSource={folderColumnSource}
+            initialFolderFilter={initialFolderFilter}
+            initialSearchQuery={initialSearchQuery}
+            dateSortOrder={dateSortOrder}
+            onDateSortOrderChange={setDateSortOrder}
+            layoutMode={viewMode === "radial" ? "radial" : "force"}
+            onLayoutModeChange={(m) => setViewMode(m === "radial" ? "radial" : "network")}
+            onInspectArticle={onInspectArticle}
+            heightClassName="flex-1 min-h-0"
+          />
         )}
 
-      </div>
+        {(viewMode === "mermaid" || viewMode === "list") && (
+          <div className="flex-1 flex flex-col overflow-hidden bg-[#090d12] border border-[var(--border2)] rounded-xl">
+            {/* Sub-toolbar for Mermaid / List */}
+            <div className="px-4 py-2.5 bg-[#161b22] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 flex-1">
+                <div className="relative min-w-[180px] flex-1 max-w-xs">
+                  <Search className="w-3.5 h-3.5 text-[var(--muted)] absolute left-2.5 top-2" />
+                  <input
+                    type="text"
+                    value={listSearch}
+                    onChange={(e) => setListSearch(e.target.value)}
+                    placeholder="原因・結果・理由・記事で絞り込み..."
+                    className="w-full bg-[#0d1117] border border-[var(--border2)] rounded-md pl-8 pr-3 py-1 text-xs text-[var(--bright)] placeholder-[var(--muted)]"
+                  />
+                </div>
+                <select
+                  value={listFolder}
+                  onChange={(e) => setListFolder(e.target.value)}
+                  className="bg-[#0d1117] border border-[var(--border2)] rounded-md px-2.5 py-1 text-xs text-[var(--bright)]"
+                >
+                  <option value="すべて">全フォルダ ({enrichedSortedLinks.length}件)</option>
+                  {folderNames.map(([name, cnt]) => (
+                    <option key={name} value={name}>
+                      {name} ({cnt}件)
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setDateSortOrder((prev) => (prev === "desc" ? "asc" : "desc"))}
+                  className="px-2.5 py-1 bg-[#21262d] hover:bg-[#30363d] text-xs text-gray-200 rounded-md border border-[var(--border2)] cursor-pointer flex items-center gap-1.5"
+                >
+                  <Calendar className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{dateSortOrder === "desc" ? "新しい順 ▼" : "古い順 ▲"}</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                {viewMode === "mermaid" && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(mermaidCode);
+                        setCopiedMermaid(true);
+                        setTimeout(() => setCopiedMermaid(false), 2000);
+                      } catch {}
+                    }}
+                    className="px-3 py-1 bg-[#21262d] hover:bg-[#30363d] text-xs text-blue-300 rounded-md border border-[var(--border2)] cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>{copiedMermaid ? "コピー済み" : "Mermaidコードをコピー"}</span>
+                  </button>
+                )}
+                <span className="text-[11px] text-emerald-300 font-mono font-bold">
+                  表示中: {filteredListItems.length}件
+                </span>
+              </div>
+            </div>
 
+            {/* Body */}
+            <div className="flex-1 overflow-y-auto p-4">
+              {viewMode === "mermaid" ? (
+                <MermaidViewer code={mermaidCode} />
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {filteredListItems.map(({ link, folder }, idx) => (
+                    <div
+                      key={link.id || idx}
+                      className="bg-[#161b22] border border-[var(--border2)] hover:border-emerald-500/40 rounded-xl p-3.5 flex flex-col justify-between gap-2.5 transition-colors"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-[10px]">
+                          <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold truncate">
+                            📁 {folder}
+                          </span>
+                          <span className="text-gray-400 font-mono shrink-0">
+                            {link.weekLabel ? `${link.weekLabel} (${link.periodKey})` : link.periodKey}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap text-xs font-bold">
+                          <span className="px-2 py-0.5 rounded bg-blue-950/60 border border-blue-500/40 text-blue-200">
+                            {link.source}
+                          </span>
+                          <ArrowRight className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <span className="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/40 text-emerald-200">
+                            {link.target}
+                          </span>
+                        </div>
+                        {link.reason && (
+                          <p className="text-[11px] text-gray-300 leading-relaxed">{link.reason}</p>
+                        )}
+                        {link.detailedInference && (
+                          <div className="p-2 rounded bg-[#0d1117] border border-purple-500/30 text-[10.5px] text-purple-200 whitespace-pre-wrap line-clamp-4">
+                            {link.detailedInference}
+                          </div>
+                        )}
+                      </div>
+                      <div className="pt-2 border-t border-[var(--border2)]/60 flex items-center justify-between gap-2 text-[10px] text-gray-400">
+                        <span className="truncate">{link.articleTitle || "参照元なし"}</span>
+                        {onInspectArticle && (
+                          <button
+                            type="button"
+                            onClick={() => onInspectArticle(link)}
+                            className="shrink-0 px-2 py-0.5 rounded bg-blue-950/50 hover:bg-blue-900/60 text-blue-300 border border-blue-500/30 flex items-center gap-1 cursor-pointer"
+                          >
+                            <FileText className="w-3 h-3" />
+                            <span>記事</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

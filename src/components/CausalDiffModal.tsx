@@ -27,6 +27,7 @@ import CausalLagPanel from "./CausalLagPanel";
 import { MermaidViewer } from "./MermaidViewer";
 import ArticleExportModal from "./ArticleExportModal";
 import CausalMapModal from "./CausalMapModal";
+import InteractiveCausalNetwork from "./InteractiveCausalNetwork";
 import { getStoredPrompt } from "./PromptSettingsModal";
 import { getFolderFromKeywords, getFolderFromColumnN } from "../utils/graphDataParser";
 import {
@@ -51,7 +52,10 @@ import {
   FileText,
   ExternalLink,
   X,
-  BookOpen
+  BookOpen,
+  Network,
+  GitBranch,
+  Maximize2
 } from "lucide-react";
 
 async function copyText(text: string): Promise<boolean> {
@@ -84,9 +88,10 @@ interface CausalDiffModalProps {
   apiPost?: (body: any) => Promise<any>;
   onToast?: (msg: string) => void;
   initialFocusTitle?: string | null;
+  initialTab?: "all-weeks" | "network" | "external" | "lag";
 }
 
-export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToast, initialFocusTitle }: CausalDiffModalProps) {
+export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToast, initialFocusTitle, initialTab }: CausalDiffModalProps) {
   const [links, setLinks] = useState<CausalLink[]>(() => {
     try {
       const saved = localStorage.getItem("cn_causal_links_cache");
@@ -98,7 +103,10 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
     return DUMMY_CAUSAL_LINKS;
   });
 
-  const [activeTab, setActiveTab] = useState<"all-weeks" | "network" | "external" | "lag">("all-weeks");
+  const [activeTab, setActiveTab] = useState<"all-weeks" | "network" | "external" | "lag">(initialTab || "all-weeks");
+  const [networkViewMode, setNetworkViewMode] = useState<"interactive" | "mermaid">("interactive");
+  const [networkFolderFilter, setNetworkFolderFilter] = useState<string>("すべて");
+  const [networkSearchFilter, setNetworkSearchFilter] = useState<string>(() => initialFocusTitle || "");
   const [searchQuery, setSearchQuery] = useState(() => initialFocusTitle || "");
   const [isExtracting, setIsExtracting] = useState(false);
   const [extractStatus, setExtractStatus] = useState("");
@@ -111,6 +119,12 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
   const [selectedCausalIds, setSelectedCausalIds] = useState<Set<string>>(() => new Set());
   const [chainDepth, setChainDepth] = useState<number>(2);
   const [causalLinkSearch, setCausalLinkSearch] = useState<string>("");
+
+  useEffect(() => {
+    if (isOpen && initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [isOpen, initialTab]);
 
   useEffect(() => {
     setSelectedCausalIds(new Set(links.map(l => l.id || `${l.source}__${l.target}`)));
@@ -244,8 +258,16 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
     return findArticleForLink(selectedArticleLink) || null;
   }, [selectedArticleLink, findArticleForLink]);
 
+  const activeNetworkLinks = useMemo(() => {
+    if (!links || links.length === 0) return [];
+    if (selectedCausalIds.size > 0 && selectedCausalIds.size < links.length) {
+      return links.filter(l => selectedCausalIds.has(l.id || `${l.source}__${l.target}`));
+    }
+    return links;
+  }, [links, selectedCausalIds]);
+
   const causalMermaidCode = useMemo(() => {
-    if (!links || links.length === 0) return "flowchart LR\n  NoLinks[因果リンクがありません]";
+    if (!activeNetworkLinks || activeNetworkLinks.length === 0) return "flowchart LR\n  NoLinks[因果リンクがありません]";
     
     const termToId = new Map<string, string>();
     let idCounter = 1;
@@ -259,7 +281,7 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
 
     let code = "%%{init: {'theme': 'dark', 'themeVariables': { 'primaryColor': '#1f6feb', 'primaryTextColor': '#ffffff', 'primaryBorderColor': '#ffffff', 'lineColor': '#58a6ff', 'textColor': '#ffffff', 'background': '#0d1117', 'mainBkg': '#0d1117', 'nodeBorder': '#ffffff', 'clusterBkg': '#0d1117', 'edgeLabelBackground':'#0d1117', 'fontSize': '16px' }}}%%\nflowchart LR\n";
     
-    const sliceLinks = links.slice(0, 60);
+    const sliceLinks = activeNetworkLinks.slice(0, 120);
     const edgesAdded = new Set<string>();
 
     sliceLinks.forEach(l => {
@@ -270,15 +292,15 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
       if (edgesAdded.has(edgeKey)) return;
       edgesAdded.add(edgeKey);
 
-      const safeSource = l.source.replace(/["\n\r]/g, " ");
-      const safeTarget = l.target.replace(/["\n\r]/g, " ");
-      const label = l.reason ? l.reason.replace(/["\n\r]/g, " ").substring(0, 16) : "";
+      const safeSource = l.source.replace(/["\n\r[\]]/g, " ");
+      const safeTarget = l.target.replace(/["\n\r[\]]/g, " ");
+      const label = l.reason ? l.reason.replace(/["\n\r|]/g, " ").substring(0, 16) : "";
 
       code += `  ${sId}["${safeSource}"] -->|${label}| ${tId}["${safeTarget}"]\n`;
     });
 
     return code;
-  }, [links]);
+  }, [activeNetworkLinks]);
 
   const generateCausalReportPrompt = () => {
     const activeLinks = links.filter(l => selectedCausalIds.has(l.id || `${l.source}__${l.target}`));
@@ -1328,15 +1350,67 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
                 </div>
               </div>
 
-              {/* Mermaid Viewer */}
-              <div className="bg-[#0d1117] border border-[var(--border2)] rounded-xl p-4">
-                <div className="text-xs font-bold text-[var(--bright)] mb-2 flex items-center gap-1.5">
-                  <span>✦ インタラクティブ因果ネットワーク図</span>
+              {/* Interactive Network Graph / Mermaid Viewer Switcher */}
+              <div className="bg-[#0d1117] border border-[var(--border2)] rounded-xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-[var(--bright)] flex items-center gap-2">
+                    <span>✦ インタラクティブ因果ネットワーク図</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono">
+                      {activeNetworkLinks.length}件対象
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex bg-[#161b22] p-0.5 rounded-lg border border-[var(--border2)] text-[11px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => setNetworkViewMode("interactive")}
+                        className={`px-2.5 py-1 rounded-md flex items-center gap-1 cursor-pointer transition-colors ${
+                          networkViewMode === "interactive"
+                            ? "bg-emerald-600 text-white shadow-sm"
+                            : "text-[var(--muted)] hover:text-white"
+                        }`}
+                      >
+                        <Network className="w-3.5 h-3.5" />
+                        <span>インタラクティブ図</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNetworkViewMode("mermaid")}
+                        className={`px-2.5 py-1 rounded-md flex items-center gap-1 cursor-pointer transition-colors ${
+                          networkViewMode === "mermaid"
+                            ? "bg-purple-600 text-white shadow-sm"
+                            : "text-[var(--muted)] hover:text-white"
+                        }`}
+                      >
+                        <GitBranch className="w-3.5 h-3.5" />
+                        <span>Mermaid図</span>
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsCausalMapOpen(true)}
+                      className="px-2.5 py-1 bg-[#21262d] hover:bg-[#30363d] text-emerald-300 text-[11px] font-bold rounded-md border border-emerald-500/30 flex items-center gap-1 cursor-pointer transition-colors"
+                      title="全画面の俯瞰・探索マップへ切り替え"
+                    >
+                      <Maximize2 className="w-3 h-3" />
+                      <span>全画面で開く</span>
+                    </button>
+                  </div>
                 </div>
                 {links.length === 0 ? (
                   <div className="text-xs text-[var(--muted)] py-12 text-center">
                     因果リンクが登録されていません。「外部AI連携」タブなどで因果関係を取り込んでください。
                   </div>
+                ) : networkViewMode === "interactive" ? (
+                  <InteractiveCausalNetwork
+                    links={activeNetworkLinks}
+                    notes={notes}
+                    folderColumnSource={folderColumnSource}
+                    initialFolderFilter={networkFolderFilter}
+                    initialSearchQuery={networkSearchFilter}
+                    onInspectArticle={(link) => setSelectedArticleLink(link)}
+                    heightClassName="h-[600px]"
+                  />
                 ) : (
                   <MermaidViewer code={causalMermaidCode} />
                 )}
@@ -1536,6 +1610,20 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
                   </select>
                   <button
                     type="button"
+                    onClick={() => {
+                      setNetworkFolderFilter("すべて");
+                      setNetworkSearchFilter(searchQuery);
+                      setNetworkViewMode("interactive");
+                      setActiveTab("network");
+                    }}
+                    className="px-2.5 py-1 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 rounded text-xs font-bold transition cursor-pointer flex items-center gap-1"
+                    title="インタラクティブ因果ネットワーク図へ切り替え"
+                  >
+                    <Network className="w-3.5 h-3.5" />
+                    <span>ネットワーク図へ切替</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleCollapseAllFolders}
                     className="px-2.5 py-1 bg-[#21262d] hover:bg-[#30363d] text-[var(--muted)] hover:text-white rounded text-xs transition cursor-pointer"
                   >
@@ -1606,7 +1694,22 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
                             ({folderColumnSource === "N" ? "N列基準" : "D列基準"})
                           </span>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setNetworkFolderFilter(fg.folder);
+                              setNetworkSearchFilter("");
+                              setNetworkViewMode("interactive");
+                              setActiveTab("network");
+                            }}
+                            className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 font-bold text-[10px] flex items-center gap-1 cursor-pointer transition-colors"
+                            title={`「${fg.folder}」のインタラクティブ因果ネットワーク図へ切り替え`}
+                          >
+                            <Network className="w-3 h-3" />
+                            <span>ネットワーク図</span>
+                          </button>
                           {fg.totalNew > 0 && (
                             <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold text-[10px]">
                               新規 {fg.totalNew}件
@@ -1983,6 +2086,12 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
             onToast={onToast}
             onUpdateLink={(updatedLink) => {
               setLinks(prev => prev.map(l => l.id === updatedLink.id ? updatedLink : l));
+            }}
+            onOpenNetworkForTerm={(term) => {
+              setNetworkFolderFilter("すべて");
+              setNetworkSearchFilter(term);
+              setNetworkViewMode("interactive");
+              setActiveTab("network");
             }}
           />
         )}
@@ -2693,6 +2802,13 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
           onClose={() => setIsCausalMapOpen(false)}
           links={links}
           notes={notes}
+          initialViewMode="network"
+          initialFolderFilter={networkFolderFilter}
+          initialSearchQuery={networkSearchFilter}
+          onInspectArticle={(link) => {
+            setIsCausalMapOpen(false);
+            setSelectedArticleLink(link);
+          }}
         />
       )}
 

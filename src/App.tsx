@@ -608,6 +608,7 @@ export default function App() {
   const [isPairHeatmapOpen, setIsPairHeatmapOpen] = useState(false);
   const [isCausalModalOpen, setIsCausalModalOpen] = useState(false);
   const [causalFocusTitle, setCausalFocusTitle] = useState<string | null>(null);
+  const [causalInitialTab, setCausalInitialTab] = useState<"all-weeks" | "network" | "external" | "lag">("all-weeks");
   const [dashboardCausalMapLinks, setDashboardCausalMapLinks] = useState<CausalLink[] | null>(null);
   const [isStreamOpen, setIsStreamOpen] = useState(false);
   const [isBubbleOpen, setIsBubbleOpen] = useState(false);
@@ -9109,6 +9110,7 @@ ${notesText}`;
                         } else {
                           setCausalFocusTitle(null);
                         }
+                        setCausalInitialTab("all-weeks");
                         setIsCausalModalOpen(true);
                       }}
                       className="p-1 px-1.5 text-xs text-[var(--subtle)] hover:text-white hover:bg-[var(--border)] font-medium rounded cursor-pointer flex items-center gap-0.5 portrait:gap-0 transition-all"
@@ -10056,8 +10058,9 @@ ${notesText}`;
                 notes={notes}
                 deepDivePriorityMap={deepDivePriorityMap}
                 refreshToken={`${isCausalModalOpen}-${isQuestionModalOpen}-${isDeepDiveModalOpen}-${dashboardCausalMapLinks !== null}`}
-                onOpenCausalDiff={(focusTitle) => {
+                onOpenCausalDiff={(focusTitle, initialTab) => {
                   setCausalFocusTitle(focusTitle || null);
+                  setCausalInitialTab(initialTab || "all-weeks");
                   setIsCausalModalOpen(true);
                 }}
                 onOpenCausalMap={(links) => setDashboardCausalMapLinks(links)}
@@ -10478,6 +10481,7 @@ ${notesText}`;
           apiPost={apiPost}
           onToast={(msg) => toast(msg)}
           initialFocusTitle={causalFocusTitle}
+          initialTab={causalInitialTab}
         />
       )}
 
@@ -10487,6 +10491,19 @@ ${notesText}`;
           onClose={() => setDashboardCausalMapLinks(null)}
           links={dashboardCausalMapLinks}
           notes={notes}
+          onInspectArticle={(link) => {
+            const found =
+              (link.articleId && notes.find((n) => String(n.id) === String(link.articleId))) ||
+              (link.articleTitle &&
+                notes.find((n) => n.title && n.title.trim().toLowerCase() === link.articleTitle.trim().toLowerCase()));
+            if (found) {
+              setDashboardCausalMapLinks(null);
+              setActiveId(found.id);
+              setMode("preview");
+            } else {
+              toast(`記事「${link.articleTitle || "不明"}」が現在のノート一覧に見つかりませんでした`);
+            }
+          }}
         />
       )}
 
