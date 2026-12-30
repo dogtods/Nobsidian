@@ -180,8 +180,18 @@ export default function CausalMapModal({ isOpen, onClose, links, notes }: Causal
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [nodeCategories, setNodeCategories] = useState<Record<string, string>>({});
+  const [dateSortOrder, setDateSortOrder] = useState<"desc" | "asc">("desc");
 
-  const mapData = useMemo(() => convertLinksToCausalMapData(links, notes), [links, notes]);
+  const sortedLinks = useMemo(() => {
+    if (!links) return [];
+    return [...links].sort((a, b) => {
+      const pA = a.periodKey || "";
+      const pB = b.periodKey || "";
+      return dateSortOrder === "desc" ? pB.localeCompare(pA) : pA.localeCompare(pB);
+    });
+  }, [links, dateSortOrder]);
+
+  const mapData = useMemo(() => convertLinksToCausalMapData(sortedLinks, notes), [sortedLinks, notes]);
 
   const nodes = useMemo(() => {
     return mapData.nodes.map(n => ({
@@ -327,14 +337,28 @@ export default function CausalMapModal({ isOpen, onClose, links, notes }: Causal
             <Sparkles className="w-5 h-5 shrink-0" />
             <span className="text-base font-bold text-[var(--bright)]">因果マップ（俯瞰・探索）</span>
           </div>
-          {mapData.isSample && (
+          {mapData.isSample ? (
             <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40">
               サンプル表示
+            </span>
+          ) : (
+            <span className="text-[10px] px-2.5 py-1 rounded-md bg-emerald-950/60 text-emerald-300 font-bold border border-emerald-500/30 flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+              <span>実データ反映中 ({links.length}件のリンク)</span>
             </span>
           )}
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Date Sort Toggle */}
+          <button
+            type="button"
+            onClick={() => setDateSortOrder(prev => prev === "desc" ? "asc" : "desc")}
+            className="px-2.5 py-1.5 bg-[#21262d] hover:bg-[#30363d] text-xs text-gray-200 rounded-md border border-[var(--border2)] transition-colors cursor-pointer font-medium flex items-center gap-1"
+            title="期間・日付のソート順を切替"
+          >
+            <span>📅 日付ソート: {dateSortOrder === "desc" ? "新しい順 ▼" : "古い順 ▲"}</span>
+          </button>
           {(selectedNodeId || selectedEdgeId) && (
             <button
               onClick={() => { setSelectedNodeId(null); setSelectedEdgeId(null); }}
