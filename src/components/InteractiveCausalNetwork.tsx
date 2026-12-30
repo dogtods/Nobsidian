@@ -6,11 +6,15 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import * as d3 from "d3";
 import { Note } from "../types";
-import { CausalLink } from "../utils/causalDiffUtils";
+import { CausalLink, buildNoteLookupIndex, findNoteByLinkFast, NoteLookupIndex } from "../utils/causalDiffUtils";
 import { getFolderFromColumnN, getFolderFromKeywords } from "../utils/graphDataParser";
 import {
   ArrowRight,
   Calendar,
+  Check,
+  Copy,
+  Download,
+  Eye,
   FileText,
   Folder,
   GitMerge,
@@ -102,25 +106,10 @@ function detectPolarity(reason: string): "+" | "-" {
 
 function resolveFolder(
   link: CausalLink,
-  notes: Note[],
+  noteIndex: NoteLookupIndex,
   folderColumnSource: "D" | "N"
 ): string {
-  let note: Note | undefined;
-  if (link.articleId) {
-    note = notes.find((n) => String(n.id) === String(link.articleId));
-  }
-  if (!note && link.articleTitle) {
-    const clean = link.articleTitle.trim().toLowerCase();
-    if (clean) {
-      note =
-        notes.find((n) => n.title && n.title.trim().toLowerCase() === clean) ||
-        notes.find(
-          (n) =>
-            n.title &&
-            (n.title.toLowerCase().includes(clean) || clean.includes(n.title.toLowerCase()))
-        );
-    }
-  }
+  const note = findNoteByLinkFast(link, noteIndex);
   if (note) {
     const f =
       folderColumnSource === "N"
@@ -218,7 +207,11 @@ export default function InteractiveCausalNetwork({
   const [articlePickerSearch, setArticlePickerSearch] = useState<string>("");
   const [pickedArticleTitle, setPickedArticleTitle] = useState<string | null>(initialArticleTrackTitle);
 
-  const [zoomScale, setZoomScale] = useState<number>(1);
+  // 外部AI理由レポートプロンプト表示・コピー状態
+  const [isPromptPreviewOpen, setIsPromptPreviewOpen] = useState<boolean>(false);
+  const [promptCopiedFeedback, setPromptCopiedFeedback] = useState<boolean>(false);
+
+  const zoomScaleRef = useRef<number>(1);
 
   useEffect(() => {
     if (initialFolderFilter) setActiveFolder(initialFolderFilter);
@@ -243,6 +236,8 @@ export default function InteractiveCausalNetwork({
     }
   }, [initialArticleTrackTitle]);
 
+  const noteLookupIndex = useMemo(() => buildNoteLookupIndex(notes || []), [notes]);
+
   // 1. Resolve folders & sort links by date
   const enrichedLinks: EnrichedItem[] = useMemo(() => {
     const sorted = [...(links || [])].sort((a, b) => {
@@ -255,10 +250,10 @@ export default function InteractiveCausalNetwork({
     });
     return sorted.map((l, idx) => ({
       link: l,
-      folder: resolveFolder(l, notes, folderColumnSource),
+      folder: resolveFolder(l, noteLookupIndex, folderColumnSource),
       key: l.id || `edge-${idx}-${l.source}-${l.target}`
     }));
-  }, [links, notes, folderColumnSource, dateSortOrder]);
+  }, [links, noteLookupIndex, folderColumnSource, dateSortOrder]);
 
   // Folder options with counts
   const folderOptions = useMemo(() => {
@@ -275,7 +270,7 @@ export default function InteractiveCausalNetwork({
   const { connectedSets, itemSetMap } = useMemo(() => {
     const adj = new Map<string, Set<string>>();
     const nodeToEdges = new Map<string, Set<string>>();
-    const dirAdj = new Map<string, string[]>();
+    const dirAdj = new Map<string, Set<string>>();
 
     enrichedLinks.forEach((item) => {
       const s = (item.link.source || "").trim();
@@ -288,8 +283,8 @@ export default function InteractiveCausalNetwork({
       adj.get(sId)!.add(tId);
       adj.get(tId)!.add(sId);
 
-      if (!dirAdj.has(sId)) dirAdj.set(sId, []);
-      dirAdj.get(sId)!.push(tId);
+      if (!dirAdj.has(sId)) dirAdj.set(sId, new Set());
+      dirAdj.get(sId)!.add(tId);
 
       if (!nodeToEdges.has(sId)) nodeToEdges.set(sId, new Set());
       if (!nodeToEdges.has(tId)) nodeToEdges.set(tId, new Set());
@@ -301,28 +296,32 @@ export default function InteractiveCausalNetwork({
     const rawSets: Array<{ nodeIds: Set<string>; edgeKeys: Set<string>; maxChainLength: number }> = [];
 
     const estimateLongestChain = (compNodes: Set<string>) => {
-      // Bounded DFS for longest simple directed path inside component
+      // Strictly bounded DFS (depth <= 12, max 400 visits per component) to guarantee <1ms even on cyclic dense graphs
       let best = 1;
-      const memoDepth = new Map<string, number>();
-      const dfs = (u: string, stack: Set<string>): number => {
-        if (memoDepth.has(u) && stack.size === 1) return memoDepth.get(u)!;
+      let steps = 0;
+      const MAX_STEPS = 400;
+      const MAX_DEPTH = 12;
+      const dfs = (u: string, stack: Set<string>, depth: number): number => {
+        if (steps >= MAX_STEPS || depth >= MAX_DEPTH) return 0;
+        steps++;
         let maxD = 0;
-        const nexts = dirAdj.get(u) || [];
+        const nexts = dirAdj.get(u);
+        if (!nexts) return 0;
         for (const v of nexts) {
+          if (steps >= MAX_STEPS) break;
           if (!stack.has(v)) {
             stack.add(v);
-            const d = 1 + dfs(v, stack);
+            const d = 1 + dfs(v, stack, depth + 1);
             if (d > maxD) maxD = d;
             stack.delete(v);
           }
         }
         return maxD;
       };
-      // Sample up to 35 nodes in huge components to stay super fast
       let checked = 0;
       for (const n of compNodes) {
-        if (checked++ > 35) break;
-        const d = dfs(n, new Set([n]));
+        if (checked++ >= 25 || steps >= MAX_STEPS) break;
+        const d = dfs(n, new Set([n]), 0);
         if (d > best) best = d;
       }
       return best;
@@ -528,31 +527,53 @@ export default function InteractiveCausalNetwork({
       }
     });
 
-    // Collect readable downstream & upstream chain paths up to traceDepth
+    // Collect readable downstream & upstream chain paths up to traceDepth (deduplicated & step-capped)
     const downstreamPaths: string[][] = [];
     const upstreamPaths: string[][] = [];
+    let walkSteps = 0;
+    const MAX_WALK_STEPS = 600;
 
     const walkDown = (cur: string, path: string[], d: number) => {
-      if (downstreamPaths.length >= 25) return;
-      const nexts = (outAdj.get(cur) || []).filter((e) => !path.includes(e.next.slice(2)));
+      if (downstreamPaths.length >= 25 || walkSteps >= MAX_WALK_STEPS) return;
+      walkSteps++;
+      const seenTargets = new Set<string>();
+      const nexts: string[] = [];
+      for (const e of outAdj.get(cur) || []) {
+        const lbl = e.next.slice(2);
+        if (!seenTargets.has(e.next) && !path.includes(lbl)) {
+          seenTargets.add(e.next);
+          nexts.push(e.next);
+        }
+      }
       if (d >= traceDepth || nexts.length === 0) {
         if (path.length > 1) downstreamPaths.push(path);
         return;
       }
-      for (const e of nexts) {
-        walkDown(e.next, [...path, e.next.slice(2)], d + 1);
+      for (const nxt of nexts) {
+        if (downstreamPaths.length >= 25 || walkSteps >= MAX_WALK_STEPS) break;
+        walkDown(nxt, [...path, nxt.slice(2)], d + 1);
       }
     };
 
     const walkUp = (cur: string, path: string[], d: number) => {
-      if (upstreamPaths.length >= 25) return;
-      const prevs = (inAdj.get(cur) || []).filter((e) => !path.includes(e.prev.slice(2)));
+      if (upstreamPaths.length >= 25 || walkSteps >= MAX_WALK_STEPS) return;
+      walkSteps++;
+      const seenSources = new Set<string>();
+      const prevs: string[] = [];
+      for (const e of inAdj.get(cur) || []) {
+        const lbl = e.prev.slice(2);
+        if (!seenSources.has(e.prev) && !path.includes(lbl)) {
+          seenSources.add(e.prev);
+          prevs.push(e.prev);
+        }
+      }
       if (d >= traceDepth || prevs.length === 0) {
         if (path.length > 1) upstreamPaths.push([...path].reverse());
         return;
       }
-      for (const e of prevs) {
-        walkUp(e.prev, [...path, e.prev.slice(2)], d + 1);
+      for (const prv of prevs) {
+        if (upstreamPaths.length >= 25 || walkSteps >= MAX_WALK_STEPS) break;
+        walkUp(prv, [...path, prv.slice(2)], d + 1);
       }
     };
 
@@ -570,7 +591,10 @@ export default function InteractiveCausalNetwork({
     return filteredItems;
   }, [filteredItems, isolateSubgraph, selectedNodeId, hierarchyInfo]);
 
-  // 4. Build Graph Nodes & Edges
+  // 4. Build Graph Nodes & Edges (separated from nodeHopMap so clicking a node without isolate doesn't re-run D3 simulation!)
+  const isolatedMissingNodeId =
+    isolateSubgraph && selectedNodeId ? selectedNodeId : null;
+
   const graphData = useMemo(() => {
     const nodeMap = new Map<string, GraphNodeDatum>();
     const rawEdges: Array<{
@@ -605,7 +629,7 @@ export default function InteractiveCausalNetwork({
           weight: 1,
           inDegree: 0,
           outDegree: 1,
-          hopDepth: hierarchyInfo.nodeHopMap.get(sId) ?? null,
+          hopDepth: null,
           x: 550,
           y: 360
         });
@@ -626,7 +650,7 @@ export default function InteractiveCausalNetwork({
           weight: 1,
           inDegree: 1,
           outDegree: 0,
-          hopDepth: hierarchyInfo.nodeHopMap.get(tId) ?? null,
+          hopDepth: null,
           x: 550,
           y: 360
         });
@@ -650,11 +674,11 @@ export default function InteractiveCausalNetwork({
       });
     });
 
-    // If selectedNodeId is missing from visibleItems (e.g. isolate mode with 0 edges), keep node visible if in filteredItems
-    if (selectedNodeId && !nodeMap.has(selectedNodeId)) {
-      const label = selectedNodeId.slice(2);
-      nodeMap.set(selectedNodeId, {
-        id: selectedNodeId,
+    // If isolated node has 0 visible edges, keep the node visible
+    if (isolatedMissingNodeId && !nodeMap.has(isolatedMissingNodeId)) {
+      const label = isolatedMissingNodeId.slice(2);
+      nodeMap.set(isolatedMissingNodeId, {
+        id: isolatedMissingNodeId,
         label,
         folder: activeFolder !== "すべて" ? activeFolder : "未分類",
         inSelectedFolder: true,
@@ -695,8 +719,8 @@ export default function InteractiveCausalNetwork({
     });
 
     const nodes = Array.from(nodeMap.values());
-    return { nodes, edges };
-  }, [visibleItems, activeFolder, hierarchyInfo.nodeHopMap, selectedNodeId]);
+    return { nodes, edges, nodeMap };
+  }, [visibleItems, activeFolder, isolatedMissingNodeId]);
 
   // 5. Article-to-Node Index ("記事から追跡")
   const articleTrackGroups = useMemo(() => {
@@ -774,7 +798,10 @@ export default function InteractiveCausalNetwork({
   const SVG_H = 720;
 
   useEffect(() => {
-    const nodesCopy: GraphNodeDatum[] = graphData.nodes.map((n) => ({ ...n }));
+    const nodesCopy: GraphNodeDatum[] = graphData.nodes.map((n) => ({
+      ...n,
+      hopDepth: hierarchyInfo.nodeHopMap.get(n.id) ?? null
+    }));
     const edgesCopy = graphData.edges.map((e) => ({ source: e.source, target: e.target }));
 
     if (nodesCopy.length === 0) {
@@ -834,14 +861,14 @@ export default function InteractiveCausalNetwork({
           .distance(linkDist)
           .strength(0.7)
       )
-      .force("charge", d3.forceManyBody().strength(chargeStrength))
+      .force("charge", d3.forceManyBody().strength(chargeStrength).theta(0.95))
       .force("center", d3.forceCenter(SVG_W / 2, SVG_H / 2))
       .force(
         "collide",
-        d3.forceCollide<GraphNodeDatum>().radius((d) => Math.min(54, 34 + d.weight * 2.5)).iterations(2)
+        d3.forceCollide<GraphNodeDatum>().radius((d) => Math.min(54, 34 + d.weight * 2.5)).iterations(1)
       );
 
-    if (isolateSubgraph && selectedNodeId) {
+    if (isolateSubgraph && isolatedMissingNodeId) {
       sim.force(
         "x",
         d3.forceX<GraphNodeDatum>((d) => SVG_W / 2 + (d.hopDepth ?? 0) * 180).strength(0.35)
@@ -853,7 +880,7 @@ export default function InteractiveCausalNetwork({
     }
 
     sim.stop();
-    const ticks = Math.min(260, Math.max(120, count * 4));
+    const ticks = count > 120 ? 90 : count > 60 ? 120 : Math.min(200, Math.max(100, count * 3));
     for (let i = 0; i < ticks; i++) sim.tick();
 
     const nextMap = new Map<string, { x: number; y: number }>();
@@ -862,7 +889,8 @@ export default function InteractiveCausalNetwork({
     });
     positionsRef.current = nextMap;
     setPositions(nextMap);
-  }, [graphData, layoutMode, isolateSubgraph, selectedNodeId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [graphData, layoutMode, isolateSubgraph, isolatedMissingNodeId]);
 
   // 7. SVG Zoom & Pan + Focus on Node
   const svgRef = useRef<SVGSVGElement>(null);
@@ -931,7 +959,7 @@ export default function InteractiveCausalNetwork({
       .scaleExtent([0.15, 4.5])
       .on("zoom", (event) => {
         layerEl.setAttribute("transform", event.transform.toString());
-        setZoomScale(Number(event.transform.k.toFixed(2)));
+        zoomScaleRef.current = event.transform.k;
       });
 
     zoomBehaviorRef.current = zoom;
@@ -945,7 +973,7 @@ export default function InteractiveCausalNetwork({
   }, []);
 
   useEffect(() => {
-    if (positions.size > 0) {
+    if (positionsRef.current.size > 0) {
       const id = requestAnimationFrame(() => fitView());
       return () => cancelAnimationFrame(id);
     }
@@ -970,7 +998,7 @@ export default function InteractiveCausalNetwork({
     setTimeout(() => focusCameraOnNode(targetId), 120);
   };
 
-  // Node dragging
+  // Node dragging (RAF-throttled so dragging never floods React renders)
   const dragStateRef = useRef<{
     nodeId: string;
     startClientX: number;
@@ -979,6 +1007,13 @@ export default function InteractiveCausalNetwork({
     startNodeY: number;
     moved: boolean;
   } | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (dragRafRef.current !== null) cancelAnimationFrame(dragRafRef.current);
+    };
+  }, []);
 
   const handleNodePointerDown = (e: React.PointerEvent<SVGGElement>, nodeId: string) => {
     e.stopPropagation();
@@ -1004,7 +1039,7 @@ export default function InteractiveCausalNetwork({
 
     const scaleToSvgX = SVG_W / rect.width;
     const scaleToSvgY = SVG_H / rect.height;
-    const k = zoomScale || 1;
+    const k = zoomScaleRef.current || 1;
 
     const dxPx = e.clientX - drag.startClientX;
     const dyPx = e.clientY - drag.startClientY;
@@ -1017,12 +1052,23 @@ export default function InteractiveCausalNetwork({
     const nextMap = new Map(positionsRef.current);
     nextMap.set(drag.nodeId, { x: nextX, y: nextY });
     positionsRef.current = nextMap;
-    setPositions(nextMap);
+
+    if (dragRafRef.current === null) {
+      dragRafRef.current = requestAnimationFrame(() => {
+        dragRafRef.current = null;
+        setPositions(new Map(positionsRef.current));
+      });
+    }
   };
 
   const handleSvgPointerUp = () => {
     const drag = dragStateRef.current;
     if (!drag) return;
+    if (dragRafRef.current !== null) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+      setPositions(new Map(positionsRef.current));
+    }
     if (!drag.moved) {
       setSelectedEdgeId(null);
       setSelectedNodeId((prev) => {
@@ -1059,8 +1105,8 @@ export default function InteractiveCausalNetwork({
   );
 
   const selectedNode = useMemo(
-    () => (selectedNodeId ? graphData.nodes.find((n) => n.id === selectedNodeId) || null : null),
-    [selectedNodeId, graphData.nodes]
+    () => (selectedNodeId ? graphData.nodeMap.get(selectedNodeId) || null : null),
+    [selectedNodeId, graphData.nodeMap]
   );
   const selectedEdge = useMemo(
     () => (selectedEdgeId ? graphData.edges.find((e) => e.id === selectedEdgeId) || null : null),
@@ -1071,6 +1117,202 @@ export default function InteractiveCausalNetwork({
     () => connectedSets.filter((cs) => cs.edgeCount >= 2),
     [connectedSets]
   );
+
+  // 選択中のノードまたはエッジに対する「因果リンクが成り立つ理由のレポート」用プロンプト生成
+  const activeReasonReportPrompt = useMemo(() => {
+    const findNoteForLink = (l: CausalLink): Note | undefined =>
+      findNoteByLinkFast(l, noteLookupIndex);
+
+    if (selectedEdge) {
+      const link = selectedEdge.link;
+      const sLabel = selectedEdge.source.slice(2);
+      const tLabel = selectedEdge.target.slice(2);
+      const relNote = findNoteForLink(link);
+      const surroundingLinks = graphData.edges
+        .filter(
+          (e) =>
+            e.id !== selectedEdge.id &&
+            (e.source === selectedEdge.source ||
+              e.target === selectedEdge.source ||
+              e.source === selectedEdge.target ||
+              e.target === selectedEdge.target)
+        )
+        .slice(0, 10)
+        .map(
+          (e) =>
+            `- ${e.source.slice(2)} ➔ ${e.target.slice(2)} (${e.reason || "理由記載なし"})`
+        );
+
+      const noteSnippet = relNote
+        ? `\n## 📄 参照元記事の抜粋\nタイトル: ${relNote.title}\n${(
+            relNote.summary ||
+            relNote.content ||
+            ""
+          ).slice(0, 1200)}`
+        : "";
+
+      const surroundingBlock =
+        surroundingLinks.length > 0
+          ? `\n## 🌐 ネットワーク上の周辺つながり（前後関係）\n${surroundingLinks.join("\n")}`
+          : "";
+
+      return `あなたは経済・産業・技術・社会構造に精通した因果分析アナリストです。
+ネットワーク図で選択された以下の因果リンクについて、「なぜこの因果関係が成り立つのか」を論理的・構造的に解き明かす詳細レポートを作成してください。
+
+## 🎯 分析対象の因果リンク
+- 原因 (Source): ${sLabel}
+- 結果 (Target): ${tLabel}
+- 方向・極性: ${selectedEdge.polarity === "-" ? "抑制・負の影響 (-)" : "促進・正の影響 (+)"}
+- 登録済みの理由メモ: ${selectedEdge.reason || "（未記載）"}
+- フォルダ / 期間: ${selectedEdge.folder} / ${link.weekLabel ? `${link.weekLabel} (${link.periodKey})` : selectedEdge.period}
+- 参照記事タイトル: ${link.articleTitle || "（なし）"}${noteSnippet}${surroundingBlock}
+
+## 📝 レポートに必ず含めてほしい構成
+1. **結論：この因果リンクが成り立つ核心的理由（2〜3行で簡潔に）**
+2. **因果成立のメカニズム（ステップ別解説）**
+   - 原因「${sLabel}」がどのような中間プロセス・行動・市場力学・制度変化を経て結果「${tLabel}」を引き起こすのか、段階的に説明してください。
+3. **成立を支える前提条件・媒介変数**
+   - この因果が成り立つために必要な背景条件や、効果を強めるドライバーは何ですか？
+4. **例外条件・反証リスク（因果が成り立たなくなるケース）**
+   - どのような状況変化や制約があると、この因果関係が弱まったり逆転したりする可能性がありますか？
+5. **周辺ネットワークを踏まえた波及シナリオ**
+   - 次の波及先や、今後の観察ポイント（先行指標）を簡潔にまとめてください。`;
+    }
+
+    if (selectedNode) {
+      const targetLabel = selectedNode.label;
+      const connectedEdges = graphData.edges.filter(
+        (e) =>
+          e.source === selectedNode.id ||
+          e.target === selectedNode.id ||
+          (isolateSubgraph && hierarchyInfo.includedEdgeKeys.has(e.id))
+      );
+      const uniqueEdges = connectedEdges.slice(0, 30);
+
+      const linksText = uniqueEdges
+        .map((e, i) => {
+          const dir =
+            e.source === selectedNode.id
+              ? "結果へ波及"
+              : e.target === selectedNode.id
+              ? "原因として作用"
+              : "連鎖内";
+          return `[${i + 1}] (${dir}) ${e.source.slice(2)} ➔ ${e.target.slice(2)}\n  - 理由メモ: ${
+            e.reason || "なし"
+          }\n  - 期間/記事: ${e.period}${e.link.articleTitle ? ` / ${e.link.articleTitle}` : ""}`;
+        })
+        .join("\n");
+
+      const chainsList = [
+        ...hierarchyInfo.downstreamPaths.map((p) => `[波及パス] ${p.join(" ➔ ")}`),
+        ...hierarchyInfo.upstreamPaths.map((p) => `[遡及パス] ${p.join(" ➔ ")}`)
+      ];
+      const chainsText =
+        chainsList.length > 0 ? chainsList.join("\n") : "（直接接続リンクのみ）";
+
+      const relatedNotesMap = new Map<string, Note>();
+      uniqueEdges.forEach((e) => {
+        const n = findNoteForLink(e.link);
+        if (n && !relatedNotesMap.has(n.id)) relatedNotesMap.set(n.id, n);
+      });
+      const notesText = Array.from(relatedNotesMap.values())
+        .slice(0, 8)
+        .map((n) => `### ${n.title}\n${(n.summary || n.content || "").slice(0, 700)}`)
+        .join("\n\n---\n\n");
+
+      return `あなたは経済・産業・技術・社会構造に精通した因果分析アナリストです。
+ネットワーク図で選択された事象ノード「${targetLabel}」（および${traceDepth}階層以内のつながり）について、各因果リンクがなぜ成り立つのかを解き明かす総合レポートを作成してください。
+
+## 🎯 起点ノード
+- 選択ノード: ${targetLabel}
+- フォルダ / 期間: ${selectedNode.folder} / ${selectedNode.period}
+- 追跡範囲: 最大 ${traceDepth} 階層 (${
+        traceDirection === "both"
+          ? "原因・結果の双方向"
+          : traceDirection === "downstream"
+          ? "結果への波及方向"
+          : "原因への遡及方向"
+      })
+
+## 🔗 辿れる因果連鎖パス
+${chainsText}
+
+## 📊 関連する因果リンク一覧 (${uniqueEdges.length}件)
+${linksText || "（リンクなし）"}
+${notesText ? `\n## 📄 関連する記事・ノート抜粋\n${notesText}` : ""}
+
+## 📝 レポートに必ず含めてほしい構成
+1. **全体像：「${targetLabel}」が因果ネットワーク内で果たしている役割**
+2. **各因果リンクが成り立つ理由と論理メカニズム**
+   - 上記の各リンクについて、単なる相関ではなく「なぜ A が B を引き起こすのか」の仕組み・媒介要因をわかりやすく解説してください。
+3. **連鎖（数珠つなぎ）が成立する構造的背景**
+   - 複数の因果が連なって波及する際、どこがボトルネック・増幅装置になっているかを説明してください。
+4. **成立条件とリスク（前提が崩れる条件）・今後の見通し**`;
+    }
+
+    return "";
+  }, [
+    selectedEdge,
+    selectedNode,
+    noteLookupIndex,
+    graphData.edges,
+    isolateSubgraph,
+    hierarchyInfo,
+    traceDepth,
+    traceDirection
+  ]);
+
+  const handleCopyReportPrompt = async () => {
+    if (!activeReasonReportPrompt) return;
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(activeReasonReportPrompt);
+        ok = true;
+      }
+    } catch {}
+    if (!ok) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = activeReasonReportPrompt;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {}
+    }
+    if (ok) {
+      setPromptCopiedFeedback(true);
+      setTimeout(() => setPromptCopiedFeedback(false), 2500);
+    } else {
+      setIsPromptPreviewOpen(true);
+    }
+  };
+
+  const handleDownloadReportPrompt = () => {
+    if (!activeReasonReportPrompt) return;
+    const baseName = selectedEdge
+      ? `${selectedEdge.source.slice(2)}_${selectedEdge.target.slice(2)}`
+      : selectedNode
+      ? selectedNode.label
+      : "causal";
+    const safeName = baseName.replace(/[\\/:*?"<>|]/g, "_").slice(0, 40);
+    const filename = `因果理由レポート_${safeName}_${new Date().toISOString().slice(0, 10).replace(/-/g, "")}.txt`;
+    const blob = new Blob(["\uFEFF" + activeReasonReportPrompt], {
+      type: "text/plain;charset=utf-8"
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   return (
     <div className={`flex flex-col bg-[#090d12] border border-[var(--border2)] rounded-xl overflow-hidden ${heightClassName}`}>
@@ -1314,6 +1556,24 @@ export default function InteractiveCausalNetwork({
               </div>
 
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyReportPrompt}
+                  className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-purple-600 hover:bg-purple-500 text-white flex items-center gap-1 cursor-pointer transition-colors shadow-xs"
+                  title="選択中ノードとつながる因果リンクが成り立つ理由を外部AIに聞くプロンプトをコピー"
+                >
+                  {promptCopiedFeedback ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-200" />
+                      <span>コピー完了</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>理由レポートAIプロンプト</span>
+                    </>
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={() => setIsolateSubgraph((prev) => !prev)}
@@ -1595,8 +1855,8 @@ export default function InteractiveCausalNetwork({
                   const tPos = positions.get(edge.target);
                   if (!sPos || !tPos) return null;
 
-                  const sNode = graphData.nodes.find((n) => n.id === edge.source);
-                  const tNode = graphData.nodes.find((n) => n.id === edge.target);
+                  const sNode = graphData.nodeMap.get(edge.source);
+                  const tNode = graphData.nodeMap.get(edge.target);
                   const tRadius = Math.min(34, 18 + (tNode?.weight || 1) * 2.2) + 6;
                   const sRadius = Math.min(34, 18 + (sNode?.weight || 1) * 2.2) + 2;
 
@@ -1725,13 +1985,14 @@ export default function InteractiveCausalNetwork({
                   const pos = positions.get(node.id);
                   if (!pos) return null;
 
+                  const hopDepth = hierarchyInfo.nodeHopMap.get(node.id) ?? null;
                   const isSel = selectedNodeId === node.id;
                   const isHov = hoveredNodeId === node.id;
                   const isEdgeEnd =
                     activeEdgeObj !== null &&
                     (activeEdgeObj.source === node.id || activeEdgeObj.target === node.id);
                   const isNeighbor = connectedToActiveNode.nodeIds.has(node.id);
-                  const inTrace = selectedNodeId !== null && node.hopDepth !== null;
+                  const inTrace = selectedNodeId !== null && hopDepth !== null;
                   const isDimmed =
                     (activeNodeId !== null && !isNeighbor && !inTrace) ||
                     (activeEdgeObj !== null && !isEdgeEnd);
@@ -1768,7 +2029,9 @@ export default function InteractiveCausalNetwork({
                       className="cursor-pointer"
                       opacity={isDimmed ? 0.16 : 1}
                       onPointerDown={(e) => handleNodePointerDown(e, node.id)}
-                      onPointerEnter={() => setHoveredNodeId(node.id)}
+                      onPointerEnter={() => {
+                        if (!dragStateRef.current) setHoveredNodeId(node.id);
+                      }}
                       onPointerLeave={() =>
                         setHoveredNodeId((prev) => (prev === node.id ? null : prev))
                       }
@@ -1791,7 +2054,7 @@ export default function InteractiveCausalNetwork({
                       />
 
                       {/* Hop Depth Badge when tracing */}
-                      {selectedNodeId !== null && node.hopDepth !== null && (
+                      {selectedNodeId !== null && hopDepth !== null && (
                         <g transform={`translate(${-radius * 0.72}, ${-radius * 0.72})`}>
                           <rect
                             x={-13}
@@ -1800,9 +2063,9 @@ export default function InteractiveCausalNetwork({
                             height={16}
                             rx={6}
                             fill={
-                              node.hopDepth === 0
+                              hopDepth === 0
                                 ? "#10b981"
-                                : node.hopDepth > 0
+                                : hopDepth > 0
                                 ? "#0ea5e9"
                                 : "#f59e0b"
                             }
@@ -1815,11 +2078,11 @@ export default function InteractiveCausalNetwork({
                             fontWeight="bold"
                             textAnchor="middle"
                           >
-                            {node.hopDepth === 0
+                            {hopDepth === 0
                               ? "起点"
-                              : node.hopDepth > 0
-                              ? `+${node.hopDepth}段`
-                              : `${node.hopDepth}段`}
+                              : hopDepth > 0
+                              ? `+${hopDepth}段`
+                              : `${hopDepth}段`}
                           </text>
                         </g>
                       )}
@@ -1948,6 +2211,73 @@ export default function InteractiveCausalNetwork({
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+              {/* 外部AIに聞く「因果リンクが成り立つ理由のレポート」プロンプトカード */}
+              {activeReasonReportPrompt && (
+                <div className="bg-purple-950/25 border border-purple-500/40 rounded-xl p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-bold text-purple-200 flex items-center gap-1.5 text-[11.5px]">
+                      <Sparkles className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                      <span>外部AIに聞くプロンプト（成立理由レポート）</span>
+                    </div>
+                  </div>
+                  <p className="text-[10.5px] text-gray-300 leading-relaxed">
+                    {selectedEdge
+                      ? "選択中の因果リンクが「なぜ成り立つのか」のメカニズム・前提条件・反証リスクを外部AIにレポート作成させるプロンプトです。"
+                      : "選択中のノードとつながる因果リンク群が「なぜ成り立つのか」の理由と連鎖背景を外部AIにレポート作成させるプロンプトです。"}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleCopyReportPrompt}
+                      className="flex-1 py-1.5 px-2.5 bg-purple-600 hover:bg-purple-500 text-white font-bold rounded-md text-[11px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow-xs"
+                    >
+                      {promptCopiedFeedback ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-200" />
+                          <span>コピーしました！</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>プロンプトをコピー</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadReportPrompt}
+                      className="py-1.5 px-2.5 bg-[#21262d] hover:bg-[#30363d] text-gray-200 border border-[var(--border2)] font-semibold rounded-md text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
+                      title="テキストファイル (.txt) としてダウンロード"
+                    >
+                      <Download className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>.txt</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsPromptPreviewOpen((prev) => !prev)}
+                      className={`py-1.5 px-2.5 border font-semibold rounded-md text-[11px] flex items-center gap-1 cursor-pointer transition-colors ${
+                        isPromptPreviewOpen
+                          ? "bg-purple-500/20 border-purple-400 text-purple-200"
+                          : "bg-[#21262d] hover:bg-[#30363d] border-[var(--border2)] text-gray-300"
+                      }`}
+                      title="プロンプト本文を確認・手動コピー"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>{isPromptPreviewOpen ? "閉じる" : "内容"}</span>
+                    </button>
+                  </div>
+                  {isPromptPreviewOpen && (
+                    <textarea
+                      readOnly
+                      value={activeReasonReportPrompt}
+                      onFocus={(e) => e.currentTarget.select()}
+                      rows={8}
+                      className="w-full bg-[#0d1117] border border-[var(--border2)] rounded-lg p-2.5 text-[10.5px] font-mono text-gray-200 leading-relaxed resize-y focus:outline-none focus:border-purple-400"
+                    />
+                  )}
+                </div>
+              )}
+
               {selectedNode && (() => {
                 const outgoing = graphData.edges.filter((e) => e.source === selectedNode.id);
                 const incoming = graphData.edges.filter((e) => e.target === selectedNode.id);
@@ -2022,7 +2352,7 @@ export default function InteractiveCausalNetwork({
                           <span>この因子が引き起こす結果 ({outgoing.length}件)</span>
                         </div>
                         {outgoing.map((ce) => {
-                          const tNode = graphData.nodes.find((n) => n.id === ce.target);
+                          const tNode = graphData.nodeMap.get(ce.target);
                           return (
                             <button
                               key={ce.id}
@@ -2057,7 +2387,7 @@ export default function InteractiveCausalNetwork({
                           <span>この因子を引き起こす原因 ({incoming.length}件)</span>
                         </div>
                         {incoming.map((ce) => {
-                          const sNode = graphData.nodes.find((n) => n.id === ce.source);
+                          const sNode = graphData.nodeMap.get(ce.source);
                           return (
                             <button
                               key={ce.id}
@@ -2089,8 +2419,8 @@ export default function InteractiveCausalNetwork({
               })()}
 
               {selectedEdge && (() => {
-                const sNode = graphData.nodes.find((n) => n.id === selectedEdge.source);
-                const tNode = graphData.nodes.find((n) => n.id === selectedEdge.target);
+                const sNode = graphData.nodeMap.get(selectedEdge.source);
+                const tNode = graphData.nodeMap.get(selectedEdge.target);
                 const link = selectedEdge.link;
 
                 return (

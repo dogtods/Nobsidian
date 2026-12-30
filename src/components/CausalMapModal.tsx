@@ -5,7 +5,7 @@
 
 import React, { useMemo, useState } from "react";
 import { Note } from "../types";
-import { CausalLink, DUMMY_CAUSAL_LINKS } from "../utils/causalDiffUtils";
+import { CausalLink, DUMMY_CAUSAL_LINKS, NoteLookupIndex, buildNoteLookupIndex, findNoteByLinkFast } from "../utils/causalDiffUtils";
 import { getFolderFromColumnN, getFolderFromKeywords } from "../utils/graphDataParser";
 import InteractiveCausalNetwork from "./InteractiveCausalNetwork";
 import { MermaidViewer } from "./MermaidViewer";
@@ -39,23 +39,8 @@ interface CausalMapModalProps {
   onInspectArticle?: (link: CausalLink) => void;
 }
 
-function resolveLinkFolder(link: CausalLink, notes: Note[], colSource: "D" | "N"): string {
-  let note: Note | undefined;
-  if (link.articleId) {
-    note = notes.find((n) => String(n.id) === String(link.articleId));
-  }
-  if (!note && link.articleTitle) {
-    const clean = link.articleTitle.trim().toLowerCase();
-    if (clean) {
-      note =
-        notes.find((n) => n.title && n.title.trim().toLowerCase() === clean) ||
-        notes.find(
-          (n) =>
-            n.title &&
-            (n.title.toLowerCase().includes(clean) || clean.includes(n.title.toLowerCase()))
-        );
-    }
-  }
+function resolveLinkFolder(link: CausalLink, noteIndex: NoteLookupIndex, colSource: "D" | "N"): string {
+  const note = findNoteByLinkFast(link, noteIndex);
   if (note) {
     const f = colSource === "N" ? getFolderFromColumnN(note) : getFolderFromKeywords(note.keywords);
     if (f) return f;
@@ -110,7 +95,15 @@ export default function CausalMapModal({
     [isSample, links]
   );
 
+  const isListOrMermaid = isOpen && (viewMode === "mermaid" || viewMode === "list");
+
+  const noteLookupIndex = useMemo(
+    () => (isListOrMermaid ? buildNoteLookupIndex(notes) : buildNoteLookupIndex([])),
+    [isListOrMermaid, notes]
+  );
+
   const sortedLinks = useMemo(() => {
+    if (!isListOrMermaid) return [];
     return [...activeLinks].sort((a, b) => {
       const pA = a.periodKey || "";
       const pB = b.periodKey || "";
@@ -119,16 +112,15 @@ export default function CausalMapModal({
       }
       return (b.updatedAt || 0) - (a.updatedAt || 0);
     });
-  }, [activeLinks, dateSortOrder]);
+  }, [isListOrMermaid, activeLinks, dateSortOrder]);
 
-  const enrichedSortedLinks = useMemo(
-    () =>
-      sortedLinks.map((l) => ({
-        link: l,
-        folder: resolveLinkFolder(l, notes, folderColumnSource)
-      })),
-    [sortedLinks, notes, folderColumnSource]
-  );
+  const enrichedSortedLinks = useMemo(() => {
+    if (!isListOrMermaid) return [];
+    return sortedLinks.map((l) => ({
+      link: l,
+      folder: resolveLinkFolder(l, noteLookupIndex, folderColumnSource)
+    }));
+  }, [isListOrMermaid, sortedLinks, noteLookupIndex, folderColumnSource]);
 
   const folderNames = useMemo(() => {
     const map = new Map<string, number>();
@@ -139,6 +131,7 @@ export default function CausalMapModal({
   }, [enrichedSortedLinks]);
 
   const filteredListItems = useMemo(() => {
+    if (!isListOrMermaid) return [];
     const q = listSearch.trim().toLowerCase();
     return enrichedSortedLinks.filter(({ link, folder }) => {
       if (listFolder !== "すべて" && folder !== listFolder) return false;
@@ -151,9 +144,10 @@ export default function CausalMapModal({
         folder.toLowerCase().includes(q)
       );
     });
-  }, [enrichedSortedLinks, listFolder, listSearch]);
+  }, [isListOrMermaid, enrichedSortedLinks, listFolder, listSearch]);
 
   const mermaidCode = useMemo(() => {
+    if (!isOpen || viewMode !== "mermaid") return "";
     const target = filteredListItems.map((i) => i.link);
     if (target.length === 0) return "flowchart LR\n  Empty[表示できる因果リンクがありません]";
 
@@ -186,7 +180,7 @@ export default function CausalMapModal({
     });
 
     return code;
-  }, [filteredListItems]);
+  }, [isOpen, viewMode, filteredListItems]);
 
   if (!isOpen) return null;
 

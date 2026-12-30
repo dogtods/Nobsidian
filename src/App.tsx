@@ -1288,6 +1288,8 @@ export default function App() {
     return () => document.removeEventListener("pointerdown", onDown, true);
   }, [activeImgToolbarKey]);
   const saveTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const localSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingLocalSaveRef = useRef<{ notes: Note[]; activeId: string | null } | null>(null);
 
   const [themeMode, setThemeMode] = useState<"novel" | "dark">(() => {
     try {
@@ -1342,9 +1344,40 @@ export default function App() {
   };
 
   // Local Saving (Dual-layer persistence via IndexedDB and LocalStorage)
+  const flushLocalSave = () => {
+    if (localSaveTimerRef.current) {
+      clearTimeout(localSaveTimerRef.current);
+      localSaveTimerRef.current = null;
+    }
+    if (pendingLocalSaveRef.current) {
+      const { notes: latestNotes, activeId: latestActiveId } = pendingLocalSaveRef.current;
+      pendingLocalSaveRef.current = null;
+      saveNotesLocally(latestNotes, latestActiveId).catch(() => {});
+    }
+  };
+
   const triggerLocalSave = (updatedNotes: Note[], activeNoteId: string | null) => {
+    if (localSaveTimerRef.current) {
+      clearTimeout(localSaveTimerRef.current);
+      localSaveTimerRef.current = null;
+    }
+    pendingLocalSaveRef.current = null;
     notesRef.current = updatedNotes;
     saveNotesLocally(updatedNotes, activeNoteId).catch(() => {});
+  };
+
+  const scheduleDelayedLocalSave = (updatedNotes: Note[], activeNoteId: string | null) => {
+    notesRef.current = updatedNotes;
+    pendingLocalSaveRef.current = { notes: updatedNotes, activeId: activeNoteId };
+    if (localSaveTimerRef.current) clearTimeout(localSaveTimerRef.current);
+    localSaveTimerRef.current = setTimeout(() => {
+      localSaveTimerRef.current = null;
+      if (pendingLocalSaveRef.current) {
+        const { notes: latestNotes, activeId: latestActiveId } = pendingLocalSaveRef.current;
+        pendingLocalSaveRef.current = null;
+        saveNotesLocally(latestNotes, latestActiveId).catch(() => {});
+      }
+    }, 400);
   };
 
   // Toast Helper
@@ -2011,6 +2044,7 @@ $x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$
 
     const handleVisibilityOrPageHide = () => {
       if (document.visibilityState === "hidden") {
+        flushLocalSave();
         if (saveTimerRef.current) {
           flushPendingSave(false);
         }
@@ -2033,6 +2067,7 @@ $x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$
       window.removeEventListener("pagehide", handleVisibilityOrPageHide);
       window.removeEventListener("focus", handleWindowFocus);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (localSaveTimerRef.current) clearTimeout(localSaveTimerRef.current);
     };
   }, []);
 
@@ -2214,6 +2249,7 @@ $x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$
   };
 
   const flushPendingSave = async (isExplicit = false) => {
+    flushLocalSave();
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -2225,12 +2261,14 @@ $x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$
   };
 
   const handleEditorBlur = () => {
+    flushLocalSave();
     if (saveTimerRef.current) {
       flushPendingSave(false);
     }
   };
 
   const selectNote = (id: string | null) => {
+    flushLocalSave();
     if (saveTimerRef.current) {
       flushPendingSave(false);
     }
@@ -2270,7 +2308,7 @@ $x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$
     let newList: Note[] = [];
       setNotes(prev => {
         newList = prev.map(n => n.id === active.id ? updated : n);
-        triggerLocalSave(newList, active.id);
+        scheduleDelayedLocalSave(newList, active.id);
         return newList;
       });
     scheduleDelayedSave(updated);
@@ -2292,7 +2330,7 @@ $x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$
     let newList: Note[] = [];
       setNotes(prev => {
         newList = prev.map(n => n.id === active.id ? updated : n);
-        triggerLocalSave(newList, active.id);
+        scheduleDelayedLocalSave(newList, active.id);
         return newList;
       });
     scheduleDelayedSave(updated);
@@ -2602,6 +2640,16 @@ $x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$
     }
   };
 
+  const noteByLowerTitleMap = useMemo(() => {
+    const map = new Map<string, Note>();
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      const key = n.title.toLowerCase();
+      if (!map.has(key)) map.set(key, n);
+    }
+    return map;
+  }, [notes]);
+
   const parseInlineMarkdownToElements = (text: string): React.ReactNode[] => {
     // Stage 1: WikiLink [[links]]
     let parts: React.ReactNode[] = [text];
@@ -2625,8 +2673,8 @@ $x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$
         }
         
         const lTitle = match[1].trim();
-        const exists = notes.some(n => n.title.toLowerCase() === lTitle.toLowerCase());
-        const noteExistsObj = notes.find(n => n.title.toLowerCase() === lTitle.toLowerCase());
+        const noteExistsObj = noteByLowerTitleMap.get(lTitle.toLowerCase());
+        const exists = !!noteExistsObj;
         const isEmpty = noteExistsObj ? (!noteExistsObj.content || noteExistsObj.content.trim().length <= noteExistsObj.title.length + 5) : false;
         
         let linkCls = "wiki-link exists";
@@ -5009,53 +5057,45 @@ ${notesText}`;
   };
 
   // Group notes dynamically based on categorized Folder tags (Hierarchical: Major Category -> Minor Category -> Notes)
-  const getCategorizedNotes = () => {
+  const categorizedData = useMemo(() => {
     const query = searchQuery.toLowerCase().trim();
-    
     const startYMD = filterStartDate.trim();
     const endYMD = filterEndDate.trim();
-
-    const filtered = notes.filter(n => {
-      // 日付フィルタ（西暦・月・日単位で厳密に判定）
-      if (startYMD || endYMD) {
-        const noteYMD = getNoteYMD(n);
-        if (!noteYMD) return false;
-        if (startYMD && noteYMD < startYMD) return false;
-        if (endYMD && noteYMD > endYMD) return false;
-      }
-
-      // 深掘り優先度フィルタ
-      if (deepDiveFilter !== "all") {
-        if (deepDivePriorityMap[n.id] !== deepDiveFilter) return false;
-      }
-      
-      const folderName = getFolder(n);
-      const parsed = parseCategory(folderName);
-      
-      if (!query) {
-        return true;
-      }
-
-      return (
-        n.title.toLowerCase().includes(query) ||
-        n.content.toLowerCase().includes(query) ||
-        folderName.toLowerCase().includes(query) ||
-        parsed.major.toLowerCase().includes(query) ||
-        parsed.minor.toLowerCase().includes(query)
-      );
-    });
+    const folderOf = (n: Note) => (folderColumnSource === "N" ? getFolderFromColumnN(n) : getFolderFromKeywords(n.keywords));
 
     const groups: { [folderName: string]: Note[] } = {};
     const majorMap: { [major: string]: { directNotes: Note[]; subMap: { [minor: string]: Note[] } } } = {};
 
-    filtered.forEach(n => {
-      const folder = getFolder(n);
-      // Flat grouping (preserved for backward compatibility with quiz/exports)
-      if (!groups[folder]) groups[folder] = [];
-      groups[folder].push(n);
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      if (startYMD || endYMD) {
+        const noteYMD = getNoteYMD(n);
+        if (!noteYMD) continue;
+        if (startYMD && noteYMD < startYMD) continue;
+        if (endYMD && noteYMD > endYMD) continue;
+      }
 
-      // Hierarchical grouping
-      const { major, minor } = parseCategory(folder);
+      if (deepDiveFilter !== "all") {
+        if (deepDivePriorityMap[n.id] !== deepDiveFilter) continue;
+      }
+
+      const folderName = folderOf(n);
+      const parsed = parseCategory(folderName);
+
+      if (query) {
+        const matched =
+          n.title.toLowerCase().includes(query) ||
+          n.content.toLowerCase().includes(query) ||
+          folderName.toLowerCase().includes(query) ||
+          parsed.major.toLowerCase().includes(query) ||
+          parsed.minor.toLowerCase().includes(query);
+        if (!matched) continue;
+      }
+
+      if (!groups[folderName]) groups[folderName] = [];
+      groups[folderName].push(n);
+
+      const { major, minor } = parsed;
       if (!majorMap[major]) {
         majorMap[major] = { directNotes: [], subMap: {} };
       }
@@ -5067,7 +5107,7 @@ ${notesText}`;
       } else {
         majorMap[major].directNotes.push(n);
       }
-    });
+    }
 
     // Sort notes inside each group according to noteSortMode (西暦・月・日単位でソート)
     const sortNoteList = (list: Note[]) => {
@@ -5104,7 +5144,6 @@ ${notesText}`;
         });
       });
 
-      // Sort subcategories alphabetically
       subcategories.sort((a, b) => a.minor.localeCompare(b.minor, "ja"));
 
       majorGroups[major] = {
@@ -5132,7 +5171,9 @@ ${notesText}`;
     });
 
     return { groups, sortedFolders, majorGroups, sortedMajors };
-  };
+  }, [notes, searchQuery, filterStartDate, filterEndDate, deepDiveFilter, deepDivePriorityMap, folderColumnSource, noteSortMode]);
+
+  const getCategorizedNotes = () => categorizedData;
 
   const getFilteredAndSortedNotesForQuiz = (): Note[] => {
     const { groups, sortedFolders } = getCategorizedNotes();
@@ -7575,7 +7616,92 @@ ${notesText}`;
   };
 
   const activeNote = getActiveNote();
-  const { groups: categorizedGroups, sortedFolders, majorGroups, sortedMajors } = getCategorizedNotes();
+  const { groups: categorizedGroups, sortedFolders, majorGroups, sortedMajors } = categorizedData;
+
+  const dashboardStats = useMemo(() => {
+    if (activeId) return null;
+    const dashboardNotes = getFilteredNotes(notes, filterStartDate, filterEndDate);
+    const totalDashboardNotesCount = dashboardNotes.length;
+    const existingTitlesSet = new Set(notes.map(n => n.title.toLowerCase()));
+    const excludedSet = new Set(excludedKeywords.map(k => k.toLowerCase()));
+    const uniqueKeywordsSet = new Set<string>();
+    const foldersSet = new Set<string>();
+    let totalDashboardWikiLinksCount = 0;
+
+    for (let i = 0; i < dashboardNotes.length; i++) {
+      const n = dashboardNotes[i];
+      foldersSet.add(folderColumnSource === "N" ? getFolderFromColumnN(n) : getFolderFromKeywords(n.keywords));
+      const links = extractWikiLinks(n.content);
+      for (let j = 0; j < links.length; j++) {
+        const kw = links[j];
+        const lower = kw.toLowerCase();
+        if (!excludedSet.has(lower)) {
+          totalDashboardWikiLinksCount++;
+          if (!existingTitlesSet.has(lower)) {
+            uniqueKeywordsSet.add(kw);
+          }
+        }
+      }
+    }
+
+    return {
+      totalDashboardNotesCount,
+      totalDashboardWikiLinksCount,
+      dashboardUniqueKeywordsCount: uniqueKeywordsSet.size,
+      totalDashboardFoldersCount: foldersSet.size
+    };
+  }, [activeId, notes, filterStartDate, filterEndDate, excludedKeywords, folderColumnSource]);
+
+  const dashboardCoOccurData = useMemo(() => {
+    if (activeId) return null;
+    return parseCoOccurData(notes, filterStartDate, filterEndDate, 6, excludedKeywords);
+  }, [activeId, notes, filterStartDate, filterEndDate, excludedKeywords]);
+
+  const dashboardHeatmapData = useMemo(() => {
+    if (activeId) return null;
+    return parseHeatmapData(notes, filterStartDate, filterEndDate, 4, excludedKeywords);
+  }, [activeId, notes, filterStartDate, filterEndDate, excludedKeywords]);
+
+  const dashboardCategoryBubbles = useMemo(() => {
+    if (activeId) return null;
+    const catCounts: { [c: string]: number } = {};
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      const c = folderColumnSource === "N" ? getFolderFromColumnN(n) : getFolderFromKeywords(n.keywords);
+      catCounts[c] = (catCounts[c] || 0) + 1;
+    }
+    let sortedCats = Object.keys(catCounts).sort((a, b) => catCounts[b] - catCounts[a]).slice(0, 4);
+    if (sortedCats.length === 0) {
+      sortedCats = ["未分類", "タスク", "研究", "アイデア"];
+    }
+    return { catCounts, sortedCats };
+  }, [activeId, notes, folderColumnSource]);
+
+  const dashboardTimelinePreview = useMemo(() => {
+    if (activeId) return [];
+    const demoExtracted: { date: string; event: string; title?: string }[] = [];
+    const dateRegex = /(?:(\d{4})[./-](\d{1,2})[./-](\d{1,2}))|(?:(\d{4})年\s*(\d{1,2})月(?:\s*(\d{1,2})日)?)/;
+    for (const note of notes) {
+      const lines = note.content.split(/\n/);
+      for (const line of lines) {
+        const match = dateRegex.exec(line);
+        if (match) {
+          const year = match[1] || match[4];
+          const month = match[2] || match[5];
+          let displayDate = `${year}年`;
+          if (month) displayDate += `${month}月`;
+          demoExtracted.push({
+            date: displayDate,
+            event: line.trim().slice(0, 52) + (line.length > 52 ? "..." : ""),
+            title: note.title
+          });
+          break;
+        }
+      }
+      if (demoExtracted.length >= 3) break;
+    }
+    return demoExtracted;
+  }, [activeId, notes]);
 
   return (
     <div className={`flex h-screen overflow-hidden bg-[#0d1117] text-[var(--text)] text-sm font-sans select-none antialiased print:block print:h-auto print:overflow-visible print:bg-white print:text-black print:p-0 print:m-0 ${
@@ -9889,44 +10015,26 @@ ${notesText}`;
                   <span className="text-lg opacity-40 group-hover:opacity-100 group-hover:scale-110 transition-all">📈</span>
                 </div>
                 
-                {(() => {
-                  const dashboardNotes = getFilteredNotes(notes, filterStartDate, filterEndDate);
-                  const totalDashboardNotesCount = dashboardNotes.length;
-                  const existingTitlesSet = new Set(notes.map(n => n.title.toLowerCase()));
-
-                  const dashboardWikiLinks: string[] = [];
-                  dashboardNotes.forEach(n => {
-                    dashboardWikiLinks.push(...extractWikiLinks(n.content));
-                  });
-                  const excludedSet = new Set(excludedKeywords.map(k => k.toLowerCase()));
-                  const filteredWikiLinks = dashboardWikiLinks.filter(kw => !excludedSet.has(kw.toLowerCase()));
-                  const totalDashboardWikiLinksCount = filteredWikiLinks.length;
-                  const dashboardKeywords = filteredWikiLinks.filter(kw => !existingTitlesSet.has(kw.toLowerCase()));
-                  const dashboardUniqueKeywordsCount = new Set(dashboardKeywords).size;
-                  const dashboardFolders = Array.from(new Set(dashboardNotes.map(n => getFolder(n))));
-                  const totalDashboardFoldersCount = dashboardFolders.length;
-
-                  return (
-                    <div className="grid grid-cols-2 gap-4 my-4">
-                      <div>
-                        <div className="text-[10px] text-[var(--muted)]">総ノート数</div>
-                        <div className="text-xl font-bold text-white">{totalDashboardNotesCount}</div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-[var(--muted)] font-mono">総WikiLink数</div>
-                        <div className="text-xl font-bold text-[var(--blue)]">{totalDashboardWikiLinksCount}</div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-[var(--muted)]" title="どことも紐づいていない（実在ノートがない）WikiLink">ユニークキーワード数</div>
-                        <div className="text-xl font-bold text-[var(--purple)]">{dashboardUniqueKeywordsCount}</div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-[var(--muted)]">分類カテゴリ数</div>
-                        <div className="text-xl font-bold text-[var(--green)]">{totalDashboardFoldersCount}</div>
-                      </div>
+                {dashboardStats && (
+                  <div className="grid grid-cols-2 gap-4 my-4">
+                    <div>
+                      <div className="text-[10px] text-[var(--muted)]">総ノート数</div>
+                      <div className="text-xl font-bold text-white">{dashboardStats.totalDashboardNotesCount}</div>
                     </div>
-                  );
-                })()}
+                    <div>
+                      <div className="text-[10px] text-[var(--muted)] font-mono">総WikiLink数</div>
+                      <div className="text-xl font-bold text-[var(--blue)]">{dashboardStats.totalDashboardWikiLinksCount}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-[var(--muted)]" title="どことも紐づいていない（実在ノートがない）WikiLink">ユニークキーワード数</div>
+                      <div className="text-xl font-bold text-[var(--purple)]">{dashboardStats.dashboardUniqueKeywordsCount}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-[var(--muted)]">分類カテゴリ数</div>
+                      <div className="text-xl font-bold text-[var(--green)]">{dashboardStats.totalDashboardFoldersCount}</div>
+                    </div>
+                  </div>
+                )}
 
                 <div className="text-[10px] text-[var(--muted)] border-t border-[#30363d] pt-2">
                   ※ キーワードとは、どことも紐づいていない（まだノートが存在しない）[[WikiLink]] のことです
@@ -10178,10 +10286,10 @@ ${notesText}`;
                 {/* Mini live interactive network representation inside SVG */}
                 <div className="flex-1 bg-[#0d1117] rounded-lg border border-[#30363d] overflow-hidden relative flex items-center justify-center p-4">
                   {(() => {
-                    const coData = parseCoOccurData(notes, filterStartDate, filterEndDate, 6, excludedKeywords);
-                    const topNodes = coData.nodes;
+                    const coData = dashboardCoOccurData;
+                    const topNodes = coData ? coData.nodes : [];
                     
-                    if (topNodes.length === 0) {
+                    if (!coData || topNodes.length === 0) {
                       return (
                         <div className="text-xs text-[var(--muted)] italic text-center p-4">
                           ノートに [[WikiLink]] を書くと、自動で共起ネットワークがここに描画されます。
@@ -10281,8 +10389,8 @@ ${notesText}`;
 
                 <div className="flex-1 bg-[#0d1117] rounded-lg border border-[#30363d] p-3 flex flex-col gap-3.5 justify-center">
                   {(() => {
-                    const hmData = parseHeatmapData(notes, filterStartDate, filterEndDate, 4, excludedKeywords);
-                    if (hmData.keywords.length === 0) {
+                    const hmData = dashboardHeatmapData;
+                    if (!hmData || hmData.keywords.length === 0) {
                       return (
                         <div className="text-[10px] text-[var(--muted)] italic text-center">ノートを作成すると表示。</div>
                       );
@@ -10401,14 +10509,8 @@ ${notesText}`;
 
                 <div className="flex-1 bg-[#0d1117] rounded-lg border border-[#30363d] p-3 flex items-center justify-around relative">
                   {(() => {
-                    const cats = notes.map(n => getFolder(n));
-                    const catCounts: { [c: string]: number } = {};
-                    cats.forEach(c => { catCounts[c] = (catCounts[c] || 0) + 1; });
-                    
-                    let sortedCats = Object.keys(catCounts).sort((a,b)=>catCounts[b]-catCounts[a]).slice(0, 4);
-                    if (sortedCats.length === 0) {
-                      sortedCats = ["未分類", "タスク", "研究", "アイデア"];
-                    }
+                    if (!dashboardCategoryBubbles) return null;
+                    const { catCounts, sortedCats } = dashboardCategoryBubbles;
                     const themeColors = [
                       "rgba(88, 166, 255, 0.25)",
                       "rgba(163, 113, 247, 0.25)",
@@ -10467,48 +10569,19 @@ ${notesText}`;
                 </div>
 
                 <div className="flex-1 overflow-hidden mt-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {(() => {
-                    const demoExtracted: { date: string, event: string, title?: string }[] = [];
-                    const dateRegex = /(?:(\d{4})[./-](\d{1,2})[./-](\d{1,2}))|(?:(\d{4})年\s*(\d{1,2})月(?:\s*(\d{1,2})日)?)/g;
-                    
-                    for (const note of notes) {
-                      const lines = note.content.split(/\n/);
-                      for (const line of lines) {
-                        dateRegex.lastIndex = 0;
-                        const match = dateRegex.exec(line);
-                        if (match) {
-                          const year = match[1] || match[4];
-                          const month = match[2] || match[5];
-                          let displayDate = `${year}年`;
-                          if (month) displayDate += `${month}月`;
-                          
-                          demoExtracted.push({
-                            date: displayDate,
-                            event: line.trim().slice(0, 52) + (line.length > 52 ? "..." : ""),
-                            title: note.title
-                          });
-                          break;
-                        }
-                      }
-                      if (demoExtracted.length >= 3) break;
-                    }
-
-                    if (demoExtracted.length === 0) {
-                      return (
-                        <div className="sm:col-span-3 text-center text-xs text-gray-500 italic py-4 bg-[#0d1117] rounded-lg border border-[#30363d]/50">
-                          本文に「2026年3月」など日付を含む記述をノートに作成すると、ここに自動でタイムラインのプレビューが表示されます。
-                        </div>
-                      );
-                    }
-
-                    return demoExtracted.map((ev, idx) => (
+                  {dashboardTimelinePreview.length === 0 ? (
+                    <div className="sm:col-span-3 text-center text-xs text-gray-500 italic py-4 bg-[#0d1117] rounded-lg border border-[#30363d]/50">
+                      本文に「2026年3月」など日付を含む記述をノートに作成すると、ここに自動でタイムラインのプレビューが表示されます。
+                    </div>
+                  ) : (
+                    dashboardTimelinePreview.map((ev, idx) => (
                       <div key={idx} className="bg-[#0d1117] border border-[#2d333b] p-3 rounded-lg flex flex-col gap-1 transition group-hover:border-teal-500/30">
                         <span className="text-[10px] font-mono font-bold text-teal-400">{ev.date}</span>
                         <p className="text-[11px] text-gray-300 font-medium truncate">{ev.event}</p>
                         <span className="text-[9px] text-gray-500 truncate mt-1">🏷 源泉: {ev.title}</span>
                       </div>
-                    ));
-                  })()}
+                    ))
+                  )}
                 </div>
               </div>
 

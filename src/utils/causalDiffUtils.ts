@@ -544,3 +544,69 @@ export function edgesToLinks(
 
   return { links, skippedDuplicates };
 }
+
+export interface NoteLookupIndex {
+  byId: Map<string, Note>;
+  byLowerTitle: Map<string, Note>;
+  titleEntries: Array<{ note: Note; lowerTitle: string }>;
+  partialCache: Map<string, Note | undefined>;
+}
+
+export function buildNoteLookupIndex(notes: Note[]): NoteLookupIndex {
+  const byId = new Map<string, Note>();
+  const byLowerTitle = new Map<string, Note>();
+  const titleEntries: Array<{ note: Note; lowerTitle: string }> = [];
+
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i];
+    if (!n) continue;
+    if (n.id !== undefined && n.id !== null) {
+      byId.set(String(n.id), n);
+    }
+    if (n.title) {
+      const lower = n.title.trim().toLowerCase();
+      if (lower) {
+        if (!byLowerTitle.has(lower)) byLowerTitle.set(lower, n);
+        titleEntries.push({ note: n, lowerTitle: lower });
+      }
+    }
+  }
+
+  return {
+    byId,
+    byLowerTitle,
+    titleEntries,
+    partialCache: new Map<string, Note | undefined>()
+  };
+}
+
+export function findNoteByLinkFast(
+  link: { articleId?: string; articleTitle?: string },
+  index: NoteLookupIndex
+): Note | undefined {
+  if (link.articleId) {
+    const hit = index.byId.get(String(link.articleId));
+    if (hit) return hit;
+  }
+  if (link.articleTitle) {
+    const clean = link.articleTitle.trim().toLowerCase();
+    if (clean) {
+      const exact = index.byLowerTitle.get(clean);
+      if (exact) return exact;
+      if (index.partialCache.has(clean)) {
+        return index.partialCache.get(clean);
+      }
+      let partial: Note | undefined;
+      for (let i = 0; i < index.titleEntries.length; i++) {
+        const entry = index.titleEntries[i];
+        if (entry.lowerTitle.includes(clean) || clean.includes(entry.lowerTitle)) {
+          partial = entry.note;
+          break;
+        }
+      }
+      index.partialCache.set(clean, partial);
+      return partial;
+    }
+  }
+  return undefined;
+}

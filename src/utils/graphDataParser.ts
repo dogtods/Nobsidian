@@ -284,8 +284,31 @@ export function getFolderFromColumnN(note: Note): string {
   return "未分類";
 }
 
+const noteYmdCache = new WeakMap<Note, { dateStr: unknown; createdAt: unknown; updatedAt: unknown; ymd: string }>();
+
 // Helper to extract normalized YYYY-MM-DD string from a note (西暦・月・日)
 export function getNoteYMD(note: Note): string {
+  if (!note) return "";
+  const cached = noteYmdCache.get(note);
+  if (
+    cached &&
+    cached.dateStr === note.dateStr &&
+    cached.createdAt === note.createdAt &&
+    cached.updatedAt === note.updatedAt
+  ) {
+    return cached.ymd;
+  }
+  const ymd = computeNoteYMD(note);
+  noteYmdCache.set(note, {
+    dateStr: note.dateStr,
+    createdAt: note.createdAt,
+    updatedAt: note.updatedAt,
+    ymd
+  });
+  return ymd;
+}
+
+function computeNoteYMD(note: Note): string {
   // 1. Check K column (dateStr)
   if (note.dateStr && typeof note.dateStr === "string") {
     const raw = note.dateStr.trim();

@@ -21,7 +21,9 @@ import {
   parseExternalCausalResult,
   placeEdge,
   selectRecentNotes,
-  buildCausalInferencePrompt
+  buildCausalInferencePrompt,
+  buildNoteLookupIndex,
+  findNoteByLinkFast
 } from "../utils/causalDiffUtils";
 import CausalLagPanel from "./CausalLagPanel";
 import { MermaidViewer } from "./MermaidViewer";
@@ -237,22 +239,11 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
   const [selectedArticleLink, setSelectedArticleLink] = useState<CausalLink | null>(null);
   const [isArticleExportOpen, setIsArticleExportOpen] = useState(false);
 
+  const noteLookupIndex = useMemo(() => buildNoteLookupIndex(notes), [notes]);
+
   const findArticleForLink = useCallback((link: CausalLink): Note | undefined => {
-    if (link.articleId) {
-      const byId = notes.find(n => String(n.id) === String(link.articleId));
-      if (byId) return byId;
-    }
-    if (link.articleTitle) {
-      const cleanTitle = link.articleTitle.trim().toLowerCase();
-      if (cleanTitle) {
-        const byTitle = notes.find(n => n.title && n.title.trim().toLowerCase() === cleanTitle);
-        if (byTitle) return byTitle;
-        const byPartial = notes.find(n => n.title && (n.title.toLowerCase().includes(cleanTitle) || cleanTitle.includes(n.title.toLowerCase())));
-        if (byPartial) return byPartial;
-      }
-    }
-    return undefined;
-  }, [notes]);
+    return findNoteByLinkFast(link, noteLookupIndex);
+  }, [noteLookupIndex]);
 
   const selectedArticleNote = useMemo(() => {
     if (!selectedArticleLink) return null;
@@ -268,6 +259,7 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
   }, [links, selectedCausalIds]);
 
   const causalMermaidCode = useMemo(() => {
+    if (!isOpen || activeTab !== "network" || networkViewMode !== "mermaid") return "";
     if (!activeNetworkLinks || activeNetworkLinks.length === 0) return "flowchart LR\n  NoLinks[因果リンクがありません]";
     
     const termToId = new Map<string, string>();
@@ -301,7 +293,7 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
     });
 
     return code;
-  }, [activeNetworkLinks]);
+  }, [isOpen, activeTab, networkViewMode, activeNetworkLinks]);
 
   const generateCausalReportPrompt = () => {
     const activeLinks = links.filter(l => selectedCausalIds.has(l.id || `${l.source}__${l.target}`));
@@ -318,8 +310,12 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
 
     const chainPaths: string[] = [];
     const visitedPaths = new Set<string>();
+    let dfsSteps = 0;
+    const MAX_DFS_STEPS = 1500;
 
     const dfs = (current: string, path: string[], depth: number) => {
+      if (chainPaths.length >= 250 || dfsSteps >= MAX_DFS_STEPS) return;
+      dfsSteps++;
       if (depth > chainDepth || !adj.has(current)) {
         if (path.length > 1) {
           const pathStr = path.join(" ➔ ");
@@ -331,6 +327,7 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
         return;
       }
       for (const next of adj.get(current)!) {
+        if (chainPaths.length >= 250 || dfsSteps >= MAX_DFS_STEPS) break;
         if (!path.includes(next.target)) {
           dfs(next.target, [...path, next.target], depth + 1);
         }
@@ -338,6 +335,7 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
     };
 
     activeLinks.forEach(l => {
+      if (chainPaths.length >= 250 || dfsSteps >= MAX_DFS_STEPS) return;
       const s = l.source.trim();
       const t = l.target.trim();
       dfs(s, [s, t], 1);
@@ -529,87 +527,80 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
     }
   };
 
-  // 各因果リンクの所属フォルダを判定（D列基準 or N列基準）
-  const getLinkFolder = useCallback((link: CausalLink): string => {
-    // 1. articleId によるノート特定
-    let note: Note | undefined;
-    if (link.articleId) {
-      note = notes.find(n => String(n.id) === String(link.articleId));
-    }
-    // 2. articleTitle によるノート特定
-    if (!note && link.articleTitle) {
-      const normTitle = link.articleTitle.trim().toLowerCase();
-      note = notes.find(n => n.title && n.title.trim().toLowerCase() === normTitle);
-      if (!note) {
-        note = notes.find(n => n.title && (n.title.toLowerCase().includes(normTitle) || normTitle.includes(n.title.toLowerCase())));
-      }
-    }
-
-    if (note) {
-      const f = folderColumnSource === "N" ? getFolderFromColumnN(note) : getFolderFromKeywords(note.keywords);
-      return f || "未分類";
-    }
-
-    // 3. サンプル初期データ等のフォールバック
-    if (link.origin === "sample") {
-      if (link.source.includes("半導体") || link.target.includes("半導体") || link.source.includes("AI") || link.target.includes("AI") || link.articleTitle.includes("半導体")) {
-        return "AI・半導体";
-      }
-      if (link.source.includes("電力") || link.target.includes("電力") || link.source.includes("地熱") || link.source.includes("炭素") || link.target.includes("蓄電池")) {
-        return "エネルギー・電力";
-      }
-      if (link.source.includes("EV") || link.target.includes("充電")) {
-        return "モビリティ・EV";
-      }
-      return "サンプル";
-    }
-
-    return "未分類";
-  }, [notes, folderColumnSource]);
-
-  // 1. 各フォルダのノート件数
-  const folderNotesCountMap = useMemo(() => {
-    const map: Record<string, number> = {};
+  // ノート側フォルダを1パスでインデックス化（count と recent preview を同時に作成）
+  const { folderNotesCountMap, folderRecentNotesMap, noteFolderSet } = useMemo(() => {
+    const counts: Record<string, number> = {};
+    const recents: Record<string, Note[]> = {};
+    const folderSet = new Set<string>();
     notes.forEach(n => {
       const f = folderColumnSource === "N" ? getFolderFromColumnN(n) : getFolderFromKeywords(n.keywords);
+      if (f) folderSet.add(f);
       const folder = f || "未分類";
-      map[folder] = (map[folder] || 0) + 1;
+      counts[folder] = (counts[folder] || 0) + 1;
+      if (!recents[folder]) recents[folder] = [];
+      if (recents[folder].length < 2) recents[folder].push(n);
     });
-    return map;
+    return { folderNotesCountMap: counts, folderRecentNotesMap: recents, noteFolderSet: folderSet };
   }, [notes, folderColumnSource]);
 
-  // 2. 各フォルダの因果リンク件数
-  const folderLinksCountMap = useMemo(() => {
-    const map: Record<string, number> = {};
-    links.forEach(l => {
-      const folder = getLinkFolder(l);
-      map[folder] = (map[folder] || 0) + 1;
+  // リンクごとのフォルダ判定を1パスでキャッシュ (O(L) with O(1) note lookup)
+  const { linkFolderMap, folderLinksCountMap, folderNewLinksCountMap, linkFolderSet } = useMemo(() => {
+    const map = new Map<CausalLink, string>();
+    const counts: Record<string, number> = {};
+    const newCounts: Record<string, number> = {};
+    const folderSet = new Set<string>();
+
+    links.forEach(link => {
+      let folder = "未分類";
+      const note = findNoteByLinkFast(link, noteLookupIndex);
+      if (note) {
+        const f = folderColumnSource === "N" ? getFolderFromColumnN(note) : getFolderFromKeywords(note.keywords);
+        folder = f || "未分類";
+      } else if (link.origin === "sample") {
+        if (link.source.includes("半導体") || link.target.includes("半導体") || link.source.includes("AI") || link.target.includes("AI") || link.articleTitle.includes("半導体")) {
+          folder = "AI・半導体";
+        } else if (link.source.includes("電力") || link.target.includes("電力") || link.source.includes("地熱") || link.source.includes("炭素") || link.target.includes("蓄電池")) {
+          folder = "エネルギー・電力";
+        } else if (link.source.includes("EV") || link.target.includes("充電")) {
+          folder = "モビリティ・EV";
+        } else {
+          folder = "サンプル";
+        }
+      }
+      map.set(link, folder);
+      folderSet.add(folder);
+      counts[folder] = (counts[folder] || 0) + 1;
+      if (link.isNew) {
+        newCounts[folder] = (newCounts[folder] || 0) + 1;
+      }
     });
-    return map;
-  }, [links, getLinkFolder]);
+
+    return {
+      linkFolderMap: map,
+      folderLinksCountMap: counts,
+      folderNewLinksCountMap: newCounts,
+      linkFolderSet: folderSet
+    };
+  }, [links, noteLookupIndex, folderColumnSource]);
+
+  const getLinkFolder = useCallback((link: CausalLink): string => {
+    return linkFolderMap.get(link) || "未分類";
+  }, [linkFolderMap]);
 
   // 3. 全フォルダのユニーク一覧 (ノート由来 + リンク由来)
   const allFolderNames = useMemo(() => {
-    const set = new Set<string>();
-    notes.forEach(n => {
-      const f = folderColumnSource === "N" ? getFolderFromColumnN(n) : getFolderFromKeywords(n.keywords);
-      if (f) set.add(f);
-    });
-    links.forEach(l => {
-      const f = getLinkFolder(l);
-      if (f) set.add(f);
-    });
+    const set = new Set<string>(noteFolderSet);
+    linkFolderSet.forEach(f => set.add(f));
     return Array.from(set).sort();
-  }, [notes, links, folderColumnSource, getLinkFolder]);
+  }, [noteFolderSet, linkFolderSet]);
 
-  // 4. 全フォルダの対応状況（対応済み vs 未対応、リンク数、ノート数）
+  // 4. 全フォルダの対応状況（O(F) - リンク再スキャンなし）
   const allFolderStatusList = useMemo(() => {
     return allFolderNames.map(folder => {
       const linksCount = folderLinksCountMap[folder] || 0;
       const notesCount = folderNotesCountMap[folder] || 0;
       const isCovered = linksCount > 0;
-      const folderLinks = links.filter(l => getLinkFolder(l) === folder);
-      const newLinksCount = folderLinks.filter(l => l.isNew).length;
+      const newLinksCount = folderNewLinksCountMap[folder] || 0;
 
       return {
         folder,
@@ -622,7 +613,7 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
       // リンク数順、次にノート数順、最後に名前順
       return b.linksCount - a.linksCount || b.notesCount - a.notesCount || a.folder.localeCompare(b.folder, "ja", { numeric: true });
     });
-  }, [allFolderNames, folderLinksCountMap, folderNotesCountMap, links, getLinkFolder]);
+  }, [allFolderNames, folderLinksCountMap, folderNotesCountMap, folderNewLinksCountMap]);
 
   // 4-b. 外部AIプロンプト作成タブ用のソート済みフォルダ一覧（デフォルト: 降順）
   const sortedExternalFolderList = useMemo(() => {
@@ -680,15 +671,10 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
     });
   }, [allFolderStatusList, searchQuery, folderSortOrder]);
 
-  // 7. フォルダごとのプレビュー用ノート取得ヘルパー
+  // 7. フォルダごとのプレビュー用ノート取得ヘルパー (O(1))
   const getFolderRecentNotes = useCallback((folderName: string, maxNotes: number = 2): Note[] => {
-    return notes
-      .filter(n => {
-        const f = folderColumnSource === "N" ? getFolderFromColumnN(n) : getFolderFromKeywords(n.keywords);
-        return (f || "未分類") === folderName;
-      })
-      .slice(0, maxNotes);
-  }, [notes, folderColumnSource]);
+    return (folderRecentNotesMap[folderName] || []).slice(0, maxNotes);
+  }, [folderRecentNotesMap]);
 
   // 8. 未対応フォルダから外部AIプロンプト作成タブへスムーズに移行するハンドラー
   const handleSelectFolderForExternalPrompt = useCallback((folderName: string) => {
@@ -701,13 +687,29 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
   }, [onToast]);
 
   const availableFolders = useMemo(() => {
-    const set = new Set<string>();
-    notes.forEach(n => {
-      const f = folderColumnSource === "N" ? getFolderFromColumnN(n) : getFolderFromKeywords(n.keywords);
-      if (f) set.add(f);
+    return Array.from(noteFolderSet).sort();
+  }, [noteFolderSet]);
+
+  const networkNodeStats = useMemo(() => {
+    const srcSet = new Set<string>();
+    const tgtSet = new Set<string>();
+    const sourceCounts = new Map<string, number>();
+    links.forEach(l => {
+      const s = l.source?.trim();
+      const t = l.target?.trim();
+      if (s) {
+        srcSet.add(s);
+        sourceCounts.set(s, (sourceCounts.get(s) || 0) + 1);
+      }
+      if (t) tgtSet.add(t);
     });
-    return Array.from(set).sort();
-  }, [notes, folderColumnSource]);
+    const topSources = Array.from(sourceCounts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6);
+    return {
+      uniqueSourcesCount: srcSet.size,
+      uniqueTargetsCount: tgtSet.size,
+      topSources
+    };
+  }, [links]);
 
   const weeklyGroups = useMemo(() => {
     return computeWeeklyCausalDiffs(links);
@@ -1336,13 +1338,13 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
                 <div className="bg-[#161b22] rounded-lg p-2.5 border border-[var(--border2)]">
                   <div className="text-[10px] text-[var(--muted)]">ユニーク原因ノード</div>
                   <div className="text-sm font-bold text-blue-400">
-                    {new Set(links.map(l => l.source.trim())).size}語
+                    {networkNodeStats.uniqueSourcesCount}語
                   </div>
                 </div>
                 <div className="bg-[#161b22] rounded-lg p-2.5 border border-[var(--border2)]">
                   <div className="text-[10px] text-[var(--muted)]">ユニーク結果ノード</div>
                   <div className="text-sm font-bold text-purple-400">
-                    {new Set(links.map(l => l.target.trim())).size}語
+                    {networkNodeStats.uniqueTargetsCount}語
                   </div>
                 </div>
                 <div className="bg-[#161b22] rounded-lg p-2.5 border border-[var(--border2)]">
@@ -1422,21 +1424,14 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
               <div className="space-y-2 pt-2">
                 <div className="text-xs font-bold text-[var(--bright)]">🔗 主要な因果ハブ（影響力の大きい因子）</div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                  {(() => {
-                    const sourceCounts = new Map<string, number>();
-                    links.forEach(l => {
-                      if (l.source) sourceCounts.set(l.source, (sourceCounts.get(l.source) || 0) + 1);
-                    });
-                    const topSources = Array.from(sourceCounts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6);
-                    return topSources.map(([term, count]) => (
-                      <div key={term} className="bg-[#161b22] border border-[var(--border2)] rounded-lg p-2.5 flex items-center justify-between">
-                        <span className="font-bold text-emerald-300 truncate">原因因子: {term}</span>
-                        <span className="text-[10px] bg-emerald-950/50 text-emerald-300 px-2 py-0.5 rounded border border-emerald-500/30 shrink-0">
-                          {count}件の後続に影響
-                        </span>
-                      </div>
-                    ));
-                  })()}
+                  {networkNodeStats.topSources.map(([term, count]) => (
+                    <div key={term} className="bg-[#161b22] border border-[var(--border2)] rounded-lg p-2.5 flex items-center justify-between">
+                      <span className="font-bold text-emerald-300 truncate">原因因子: {term}</span>
+                      <span className="text-[10px] bg-emerald-950/50 text-emerald-300 px-2 py-0.5 rounded border border-emerald-500/30 shrink-0">
+                        {count}件の後続に影響
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>
