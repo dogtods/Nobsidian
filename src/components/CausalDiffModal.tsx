@@ -107,6 +107,7 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
   const [networkViewMode, setNetworkViewMode] = useState<"interactive" | "mermaid">("interactive");
   const [networkFolderFilter, setNetworkFolderFilter] = useState<string>("すべて");
   const [networkSearchFilter, setNetworkSearchFilter] = useState<string>(() => initialFocusTitle || "");
+  const [networkFocusNodeLabel, setNetworkFocusNodeLabel] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState(() => initialFocusTitle || "");
   const [isExtracting, setIsExtracting] = useState(false);
   const [extractStatus, setExtractStatus] = useState("");
@@ -1408,6 +1409,7 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
                     folderColumnSource={folderColumnSource}
                     initialFolderFilter={networkFolderFilter}
                     initialSearchQuery={networkSearchFilter}
+                    initialFocusNodeLabel={networkFocusNodeLabel}
                     onInspectArticle={(link) => setSelectedArticleLink(link)}
                     heightClassName="h-[600px]"
                   />
@@ -2632,6 +2634,56 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
                   <span>週: {selectedArticleLink.weekLabel} ({selectedArticleLink.periodKey})</span>
                   <span>フォルダ: {getLinkFolder(selectedArticleLink)}</span>
                 </div>
+                {/* この記事からネットワーク図のノードへ移動する選択肢 */}
+                {(() => {
+                  const articleLinks = links.filter(l =>
+                    l.id === selectedArticleLink.id ||
+                    (selectedArticleLink.articleId && l.articleId && l.articleId === selectedArticleLink.articleId) ||
+                    (selectedArticleLink.articleTitle && l.articleTitle && l.articleTitle === selectedArticleLink.articleTitle)
+                  );
+                  const uniqueNodes = new Map<string, "原因" | "結果" | "両方">();
+                  articleLinks.forEach(al => {
+                    if (al.source) {
+                      const prev = uniqueNodes.get(al.source);
+                      uniqueNodes.set(al.source, prev === "結果" || prev === "両方" ? "両方" : "原因");
+                    }
+                    if (al.target) {
+                      const prev = uniqueNodes.get(al.target);
+                      uniqueNodes.set(al.target, prev === "原因" || prev === "両方" ? "両方" : "結果");
+                    }
+                  });
+                  const nodeChoices = Array.from(uniqueNodes.entries());
+                  if (nodeChoices.length === 0) return null;
+                  return (
+                    <div className="pt-2 border-t border-gray-800 space-y-1.5">
+                      <div className="text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
+                        <Network className="w-3.5 h-3.5" />
+                        <span>この記事の因果ノードをネットワーク図で追跡（ノードを選択）:</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {nodeChoices.map(([nodeLabel, role]) => (
+                          <button
+                            key={nodeLabel}
+                            type="button"
+                            onClick={() => {
+                              setSelectedArticleLink(null);
+                              setNetworkFolderFilter("すべて");
+                              setNetworkSearchFilter("");
+                              setNetworkFocusNodeLabel(nodeLabel);
+                              setNetworkViewMode("interactive");
+                              setActiveTab("network");
+                            }}
+                            className="px-2.5 py-1 rounded-md bg-emerald-950/50 hover:bg-emerald-600 text-emerald-200 hover:text-white border border-emerald-500/40 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <span className="text-[9px] px-1 rounded bg-black/30 text-amber-300">{role}</span>
+                            <span>{nodeLabel}</span>
+                            <ArrowRight className="w-3 h-3" />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* 記事URLリンクがある場合 */}
@@ -2805,6 +2857,7 @@ export default function CausalDiffModal({ isOpen, onClose, notes, apiPost, onToa
           initialViewMode="network"
           initialFolderFilter={networkFolderFilter}
           initialSearchQuery={networkSearchFilter}
+          initialFocusNodeLabel={networkFocusNodeLabel}
           onInspectArticle={(link) => {
             setIsCausalMapOpen(false);
             setSelectedArticleLink(link);

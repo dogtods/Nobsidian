@@ -33,6 +33,9 @@ interface CausalMapModalProps {
   initialViewMode?: CausalMapViewMode;
   initialFolderFilter?: string;
   initialSearchQuery?: string;
+  initialFocusNodeLabel?: string | null;
+  initialTraceDepth?: number;
+  initialArticleTrackTitle?: string | null;
   onInspectArticle?: (link: CausalLink) => void;
 }
 
@@ -82,6 +85,9 @@ export default function CausalMapModal({
   initialViewMode = "network",
   initialFolderFilter = "すべて",
   initialSearchQuery = "",
+  initialFocusNodeLabel = null,
+  initialTraceDepth = 2,
+  initialArticleTrackTitle = null,
   onInspectArticle
 }: CausalMapModalProps) {
   const [viewMode, setViewMode] = useState<CausalMapViewMode>(initialViewMode);
@@ -278,6 +284,9 @@ export default function CausalMapModal({
             folderColumnSource={folderColumnSource}
             initialFolderFilter={initialFolderFilter}
             initialSearchQuery={initialSearchQuery}
+            initialFocusNodeLabel={initialFocusNodeLabel}
+            initialTraceDepth={initialTraceDepth}
+            initialArticleTrackTitle={initialArticleTrackTitle}
             dateSortOrder={dateSortOrder}
             onDateSortOrderChange={setDateSortOrder}
             layoutMode={viewMode === "radial" ? "radial" : "force"}

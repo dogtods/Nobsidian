@@ -12,16 +12,17 @@ import {
   ArrowRight,
   Calendar,
   FileText,
-  Filter,
   Folder,
-  Maximize2,
-  Minimize2,
+  GitMerge,
+  Layers,
+  Link2,
   Network,
   Orbit,
   RotateCcw,
   Search,
   Sparkles,
   Tag,
+  Target,
   X,
   ZoomIn,
   ZoomOut
@@ -33,6 +34,9 @@ export interface InteractiveCausalNetworkProps {
   folderColumnSource?: "D" | "N";
   initialFolderFilter?: string;
   initialSearchQuery?: string;
+  initialFocusNodeLabel?: string | null;
+  initialTraceDepth?: number;
+  initialArticleTrackTitle?: string | null;
   dateSortOrder?: "desc" | "asc";
   onDateSortOrderChange?: (order: "desc" | "asc") => void;
   layoutMode?: "force" | "radial";
@@ -42,14 +46,33 @@ export interface InteractiveCausalNetworkProps {
   showToolbar?: boolean;
 }
 
+interface EnrichedItem {
+  link: CausalLink;
+  folder: string;
+  key: string;
+}
+
+interface ConnectedSetInfo {
+  id: string;
+  index: number;
+  nodeIds: Set<string>;
+  edgeKeys: Set<string>;
+  nodeCount: number;
+  edgeCount: number;
+  maxChainLength: number;
+  topLabels: string[];
+}
+
 interface GraphNodeDatum extends d3.SimulationNodeDatum {
   id: string;
   label: string;
   folder: string;
+  inSelectedFolder: boolean;
   period: string;
   weight: number;
   inDegree: number;
   outDegree: number;
+  hopDepth: number | null; // 0 = selected node, +k = downstream, -k = upstream
   x: number;
   y: number;
   fx?: number | null;
@@ -63,6 +86,7 @@ interface GraphEdgeDatum {
   polarity: "+" | "-";
   reason: string;
   folder: string;
+  inSelectedFolder: boolean;
   period: string;
   link: CausalLink;
   curveOffset: number;
@@ -137,6 +161,9 @@ export default function InteractiveCausalNetwork({
   folderColumnSource: propFolderCol,
   initialFolderFilter = "すべて",
   initialSearchQuery = "",
+  initialFocusNodeLabel = null,
+  initialTraceDepth = 2,
+  initialArticleTrackTitle = null,
   dateSortOrder: propDateSortOrder,
   onDateSortOrderChange,
   layoutMode: propLayoutMode,
@@ -169,12 +196,28 @@ export default function InteractiveCausalNetwork({
   };
 
   const [activeFolder, setActiveFolder] = useState<string>(initialFolderFilter || "すべて");
+  const [expandFolderChains, setExpandFolderChains] = useState<boolean>(true); // フォルダ外のつながりもセットで引き込む
+  const [selectedChainSetId, setSelectedChainSetId] = useState<string>("all"); // "all" | "multi-only" | "set-X"
   const [searchQuery, setSearchQuery] = useState<string>(initialSearchQuery || "");
   const [showEdgeLabels, setShowEdgeLabels] = useState<boolean>(false);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(() =>
+    initialFocusNodeLabel ? `n:${initialFocusNodeLabel.trim()}` : null
+  );
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
+
+  // N階層トレース（選択ノードから何階層まで表示するか）
+  const [traceDepth, setTraceDepth] = useState<number>(Math.max(1, initialTraceDepth || 2));
+  const [traceDirection, setTraceDirection] = useState<"both" | "downstream" | "upstream">("both");
+  const [isolateSubgraph, setIsolateSubgraph] = useState<boolean>(Boolean(initialFocusNodeLabel));
+
+  // 記事から追跡モーダル/ピッカー
+  const [isArticlePickerOpen, setIsArticlePickerOpen] = useState<boolean>(Boolean(initialArticleTrackTitle));
+  const [articlePickerSearch, setArticlePickerSearch] = useState<string>("");
+  const [pickedArticleTitle, setPickedArticleTitle] = useState<string | null>(initialArticleTrackTitle);
+
   const [zoomScale, setZoomScale] = useState<number>(1);
 
   useEffect(() => {
@@ -185,8 +228,23 @@ export default function InteractiveCausalNetwork({
     if (initialSearchQuery !== undefined) setSearchQuery(initialSearchQuery);
   }, [initialSearchQuery]);
 
+  useEffect(() => {
+    if (initialFocusNodeLabel) {
+      setSelectedNodeId(`n:${initialFocusNodeLabel.trim()}`);
+      setSelectedEdgeId(null);
+      setIsolateSubgraph(true);
+    }
+  }, [initialFocusNodeLabel]);
+
+  useEffect(() => {
+    if (initialArticleTrackTitle) {
+      setPickedArticleTitle(initialArticleTrackTitle);
+      setIsArticlePickerOpen(true);
+    }
+  }, [initialArticleTrackTitle]);
+
   // 1. Resolve folders & sort links by date
-  const enrichedLinks = useMemo(() => {
+  const enrichedLinks: EnrichedItem[] = useMemo(() => {
     const sorted = [...(links || [])].sort((a, b) => {
       const pA = a.periodKey || "";
       const pB = b.periodKey || "";
@@ -213,23 +271,306 @@ export default function InteractiveCausalNetwork({
       .map(([name, count]) => ({ name, count }));
   }, [enrichedLinks]);
 
-  // Filtered links
+  // 1-b. Compute Connected Components ("つながりセット") across ALL links
+  const { connectedSets, itemSetMap } = useMemo(() => {
+    const adj = new Map<string, Set<string>>();
+    const nodeToEdges = new Map<string, Set<string>>();
+    const dirAdj = new Map<string, string[]>();
+
+    enrichedLinks.forEach((item) => {
+      const s = (item.link.source || "").trim();
+      const t = (item.link.target || "").trim();
+      if (!s || !t) return;
+      const sId = `n:${s}`;
+      const tId = `n:${t}`;
+      if (!adj.has(sId)) adj.set(sId, new Set());
+      if (!adj.has(tId)) adj.set(tId, new Set());
+      adj.get(sId)!.add(tId);
+      adj.get(tId)!.add(sId);
+
+      if (!dirAdj.has(sId)) dirAdj.set(sId, []);
+      dirAdj.get(sId)!.push(tId);
+
+      if (!nodeToEdges.has(sId)) nodeToEdges.set(sId, new Set());
+      if (!nodeToEdges.has(tId)) nodeToEdges.set(tId, new Set());
+      nodeToEdges.get(sId)!.add(item.key);
+      nodeToEdges.get(tId)!.add(item.key);
+    });
+
+    const visited = new Set<string>();
+    const rawSets: Array<{ nodeIds: Set<string>; edgeKeys: Set<string>; maxChainLength: number }> = [];
+
+    const estimateLongestChain = (compNodes: Set<string>) => {
+      // Bounded DFS for longest simple directed path inside component
+      let best = 1;
+      const memoDepth = new Map<string, number>();
+      const dfs = (u: string, stack: Set<string>): number => {
+        if (memoDepth.has(u) && stack.size === 1) return memoDepth.get(u)!;
+        let maxD = 0;
+        const nexts = dirAdj.get(u) || [];
+        for (const v of nexts) {
+          if (!stack.has(v)) {
+            stack.add(v);
+            const d = 1 + dfs(v, stack);
+            if (d > maxD) maxD = d;
+            stack.delete(v);
+          }
+        }
+        return maxD;
+      };
+      // Sample up to 35 nodes in huge components to stay super fast
+      let checked = 0;
+      for (const n of compNodes) {
+        if (checked++ > 35) break;
+        const d = dfs(n, new Set([n]));
+        if (d > best) best = d;
+      }
+      return best;
+    };
+
+    for (const startNode of adj.keys()) {
+      if (visited.has(startNode)) continue;
+      const compNodes = new Set<string>();
+      const compEdges = new Set<string>();
+      const queue = [startNode];
+      visited.add(startNode);
+
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        compNodes.add(cur);
+        nodeToEdges.get(cur)?.forEach((ek) => compEdges.add(ek));
+        adj.get(cur)?.forEach((nb) => {
+          if (!visited.has(nb)) {
+            visited.add(nb);
+            queue.push(nb);
+          }
+        });
+      }
+
+      rawSets.push({
+        nodeIds: compNodes,
+        edgeKeys: compEdges,
+        maxChainLength: estimateLongestChain(compNodes)
+      });
+    }
+
+    // Sort sets: largest edgeCount / maxChainLength first ("特にたくさん連なっているもの")
+    rawSets.sort(
+      (a, b) =>
+        b.edgeKeys.size - a.edgeKeys.size ||
+        b.maxChainLength - a.maxChainLength ||
+        b.nodeIds.size - a.nodeIds.size
+    );
+
+    const setMap = new Map<string, string>();
+    const sets: ConnectedSetInfo[] = rawSets.map((rs, idx) => {
+      const id = `set-${idx + 1}`;
+      rs.edgeKeys.forEach((ek) => setMap.set(ek, id));
+      // Pick top 2 degree labels as representative title
+      const degList = Array.from(rs.nodeIds).map((nid) => ({
+        label: nid.slice(2),
+        deg: adj.get(nid)?.size || 0
+      }));
+      degList.sort((a, b) => b.deg - a.deg);
+      return {
+        id,
+        index: idx + 1,
+        nodeIds: rs.nodeIds,
+        edgeKeys: rs.edgeKeys,
+        nodeCount: rs.nodeIds.size,
+        edgeCount: rs.edgeKeys.size,
+        maxChainLength: rs.maxChainLength,
+        topLabels: degList.slice(0, 2).map((d) => d.label)
+      };
+    });
+
+    return { connectedSets: sets, itemSetMap: setMap };
+  }, [enrichedLinks]);
+
+  // 2. Folder + Chain Expansion + Connected Set + Search Filtering
+  const folderItemSet = useMemo(() => {
+    const s = new Set<string>();
+    enrichedLinks.forEach((item) => {
+      if (activeFolder === "すべて" || item.folder === activeFolder) {
+        s.add(item.key);
+      }
+    });
+    return s;
+  }, [enrichedLinks, activeFolder]);
+
   const filteredItems = useMemo(() => {
+    // Step A: Folder filter (with optional connected-set expansion across folders)
+    let baseItems = enrichedLinks;
+    if (activeFolder !== "すべて") {
+      if (expandFolderChains) {
+        // Include ALL links belonging to any connected set that touches this folder!
+        const touchedSets = new Set<string>();
+        enrichedLinks.forEach((item) => {
+          if (item.folder === activeFolder) {
+            const sid = itemSetMap.get(item.key);
+            if (sid) touchedSets.add(sid);
+          }
+        });
+        baseItems = enrichedLinks.filter((item) => {
+          const sid = itemSetMap.get(item.key);
+          return item.folder === activeFolder || (sid && touchedSets.has(sid));
+        });
+      } else {
+        baseItems = enrichedLinks.filter((item) => item.folder === activeFolder);
+      }
+    }
+
+    // Step B: Connected Set filter
+    if (selectedChainSetId === "multi-only") {
+      const multiSets = new Set(connectedSets.filter((cs) => cs.edgeCount >= 2).map((cs) => cs.id));
+      baseItems = baseItems.filter((item) => {
+        const sid = itemSetMap.get(item.key);
+        return sid ? multiSets.has(sid) : false;
+      });
+    } else if (selectedChainSetId.startsWith("set-")) {
+      baseItems = baseItems.filter((item) => itemSetMap.get(item.key) === selectedChainSetId);
+    }
+
+    // Step C: Search Query
     const q = searchQuery.trim().toLowerCase();
-    return enrichedLinks.filter((item) => {
-      if (activeFolder !== "すべて" && item.folder !== activeFolder) return false;
-      if (!q) return true;
-      return (
+    if (!q) return baseItems;
+    return baseItems.filter(
+      (item) =>
         item.link.source.toLowerCase().includes(q) ||
         item.link.target.toLowerCase().includes(q) ||
         (item.link.reason && item.link.reason.toLowerCase().includes(q)) ||
         (item.link.articleTitle && item.link.articleTitle.toLowerCase().includes(q)) ||
         item.folder.toLowerCase().includes(q)
-      );
-    });
-  }, [enrichedLinks, activeFolder, searchQuery]);
+    );
+  }, [
+    enrichedLinks,
+    activeFolder,
+    expandFolderChains,
+    selectedChainSetId,
+    connectedSets,
+    itemSetMap,
+    searchQuery
+  ]);
 
-  // 2. Build Graph Nodes & Edges
+  // 3. N-Hierarchy Hop Computation from Selected Node
+  const hierarchyInfo = useMemo(() => {
+    const nodeHopMap = new Map<string, number>(); // signed or min distance: 0 = root, +k = downstream, -k = upstream
+    const includedEdgeKeys = new Set<string>();
+
+    if (!selectedNodeId) {
+      return { nodeHopMap, includedEdgeKeys, downstreamPaths: [] as string[][], upstreamPaths: [] as string[][] };
+    }
+
+    const outAdj = new Map<string, Array<{ next: string; key: string }>>();
+    const inAdj = new Map<string, Array<{ prev: string; key: string }>>();
+
+    filteredItems.forEach((item) => {
+      const s = (item.link.source || "").trim();
+      const t = (item.link.target || "").trim();
+      if (!s || !t) return;
+      const sId = `n:${s}`;
+      const tId = `n:${t}`;
+      if (!outAdj.has(sId)) outAdj.set(sId, []);
+      if (!inAdj.has(tId)) inAdj.set(tId, []);
+      outAdj.get(sId)!.push({ next: tId, key: item.key });
+      inAdj.get(tId)!.push({ prev: sId, key: item.key });
+    });
+
+    nodeHopMap.set(selectedNodeId, 0);
+
+    // BFS Downstream
+    if (traceDirection === "both" || traceDirection === "downstream") {
+      const q: Array<{ id: string; depth: number }> = [{ id: selectedNodeId, depth: 0 }];
+      const seen = new Set<string>([selectedNodeId]);
+      while (q.length > 0) {
+        const { id, depth } = q.shift()!;
+        if (depth >= traceDepth) continue;
+        for (const edge of outAdj.get(id) || []) {
+          includedEdgeKeys.add(edge.key);
+          if (!seen.has(edge.next)) {
+            seen.add(edge.next);
+            if (!nodeHopMap.has(edge.next)) nodeHopMap.set(edge.next, depth + 1);
+            q.push({ id: edge.next, depth: depth + 1 });
+          }
+        }
+      }
+    }
+
+    // BFS Upstream
+    if (traceDirection === "both" || traceDirection === "upstream") {
+      const q: Array<{ id: string; depth: number }> = [{ id: selectedNodeId, depth: 0 }];
+      const seen = new Set<string>([selectedNodeId]);
+      while (q.length > 0) {
+        const { id, depth } = q.shift()!;
+        if (depth >= traceDepth) continue;
+        for (const edge of inAdj.get(id) || []) {
+          includedEdgeKeys.add(edge.key);
+          if (!seen.has(edge.prev)) {
+            seen.add(edge.prev);
+            if (!nodeHopMap.has(edge.prev)) nodeHopMap.set(edge.prev, -(depth + 1));
+            q.push({ id: edge.prev, depth: depth + 1 });
+          }
+        }
+      }
+    }
+
+    // Also include edges where both endpoints are within nodeHopMap
+    filteredItems.forEach((item) => {
+      const sId = `n:${(item.link.source || "").trim()}`;
+      const tId = `n:${(item.link.target || "").trim()}`;
+      const sH = nodeHopMap.get(sId);
+      const tH = nodeHopMap.get(tId);
+      if (sH !== undefined && tH !== undefined) {
+        // Keep edge if it aligns with traced distance
+        if (Math.abs(sH) < traceDepth || Math.abs(tH) < traceDepth) {
+          includedEdgeKeys.add(item.key);
+        }
+      }
+    });
+
+    // Collect readable downstream & upstream chain paths up to traceDepth
+    const downstreamPaths: string[][] = [];
+    const upstreamPaths: string[][] = [];
+
+    const walkDown = (cur: string, path: string[], d: number) => {
+      if (downstreamPaths.length >= 25) return;
+      const nexts = (outAdj.get(cur) || []).filter((e) => !path.includes(e.next.slice(2)));
+      if (d >= traceDepth || nexts.length === 0) {
+        if (path.length > 1) downstreamPaths.push(path);
+        return;
+      }
+      for (const e of nexts) {
+        walkDown(e.next, [...path, e.next.slice(2)], d + 1);
+      }
+    };
+
+    const walkUp = (cur: string, path: string[], d: number) => {
+      if (upstreamPaths.length >= 25) return;
+      const prevs = (inAdj.get(cur) || []).filter((e) => !path.includes(e.prev.slice(2)));
+      if (d >= traceDepth || prevs.length === 0) {
+        if (path.length > 1) upstreamPaths.push([...path].reverse());
+        return;
+      }
+      for (const e of prevs) {
+        walkUp(e.prev, [...path, e.prev.slice(2)], d + 1);
+      }
+    };
+
+    walkDown(selectedNodeId, [selectedNodeId.slice(2)], 0);
+    walkUp(selectedNodeId, [selectedNodeId.slice(2)], 0);
+
+    return { nodeHopMap, includedEdgeKeys, downstreamPaths, upstreamPaths };
+  }, [selectedNodeId, filteredItems, traceDepth, traceDirection]);
+
+  // Apply subgraph isolation if active
+  const visibleItems = useMemo(() => {
+    if (isolateSubgraph && selectedNodeId && hierarchyInfo.nodeHopMap.size > 0) {
+      return filteredItems.filter((item) => hierarchyInfo.includedEdgeKeys.has(item.key));
+    }
+    return filteredItems;
+  }, [filteredItems, isolateSubgraph, selectedNodeId, hierarchyInfo]);
+
+  // 4. Build Graph Nodes & Edges
   const graphData = useMemo(() => {
     const nodeMap = new Map<string, GraphNodeDatum>();
     const rawEdges: Array<{
@@ -239,11 +580,12 @@ export default function InteractiveCausalNetwork({
       polarity: "+" | "-";
       reason: string;
       folder: string;
+      inSelectedFolder: boolean;
       period: string;
       link: CausalLink;
     }> = [];
 
-    filteredItems.forEach(({ link, folder, key }) => {
+    visibleItems.forEach(({ link, folder, key }) => {
       const s = (link.source || "").trim();
       const t = (link.target || "").trim();
       if (!s || !t) return;
@@ -251,16 +593,19 @@ export default function InteractiveCausalNetwork({
       const sId = `n:${s}`;
       const tId = `n:${t}`;
       const period = link.periodKey || "不明";
+      const inFolder = activeFolder === "すべて" || folder === activeFolder;
 
       if (!nodeMap.has(sId)) {
         nodeMap.set(sId, {
           id: sId,
           label: s,
           folder,
+          inSelectedFolder: inFolder,
           period,
           weight: 1,
           inDegree: 0,
           outDegree: 1,
+          hopDepth: hierarchyInfo.nodeHopMap.get(sId) ?? null,
           x: 550,
           y: 360
         });
@@ -268,6 +613,7 @@ export default function InteractiveCausalNetwork({
         const n = nodeMap.get(sId)!;
         n.weight += 1;
         n.outDegree += 1;
+        if (inFolder) n.inSelectedFolder = true;
       }
 
       if (!nodeMap.has(tId)) {
@@ -275,10 +621,12 @@ export default function InteractiveCausalNetwork({
           id: tId,
           label: t,
           folder,
+          inSelectedFolder: inFolder,
           period,
           weight: 1,
           inDegree: 1,
           outDegree: 0,
+          hopDepth: hierarchyInfo.nodeHopMap.get(tId) ?? null,
           x: 550,
           y: 360
         });
@@ -286,6 +634,7 @@ export default function InteractiveCausalNetwork({
         const n = nodeMap.get(tId)!;
         n.weight += 1;
         n.inDegree += 1;
+        if (inFolder) n.inSelectedFolder = true;
       }
 
       rawEdges.push({
@@ -295,12 +644,30 @@ export default function InteractiveCausalNetwork({
         polarity: detectPolarity(link.reason || ""),
         reason: link.reason || "",
         folder,
+        inSelectedFolder: inFolder,
         period,
         link
       });
     });
 
-    // Group edges between the same unordered node pair so parallel/bidirectional edges curve neatly
+    // If selectedNodeId is missing from visibleItems (e.g. isolate mode with 0 edges), keep node visible if in filteredItems
+    if (selectedNodeId && !nodeMap.has(selectedNodeId)) {
+      const label = selectedNodeId.slice(2);
+      nodeMap.set(selectedNodeId, {
+        id: selectedNodeId,
+        label,
+        folder: activeFolder !== "すべて" ? activeFolder : "未分類",
+        inSelectedFolder: true,
+        period: "—",
+        weight: 1,
+        inDegree: 0,
+        outDegree: 0,
+        hopDepth: 0,
+        x: 550,
+        y: 360
+      });
+    }
+
     const pairCounts = new Map<string, number>();
     const pairSeen = new Map<string, number>();
     rawEdges.forEach((e) => {
@@ -324,34 +691,94 @@ export default function InteractiveCausalNetwork({
         curveOffset = centered * step * dirSign;
       }
 
-      return {
-        ...e,
-        curveOffset
-      };
+      return { ...e, curveOffset };
     });
 
     const nodes = Array.from(nodeMap.values());
     return { nodes, edges };
-  }, [filteredItems]);
+  }, [visibleItems, activeFolder, hierarchyInfo.nodeHopMap, selectedNodeId]);
 
-  // 3. Layout positions (Force-directed via D3 OR Radial ring) + Interactive Drag
+  // 5. Article-to-Node Index ("記事から追跡")
+  const articleTrackGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        title: string;
+        links: CausalLink[];
+        nodes: Array<{ label: string; role: "原因" | "結果" | "両方" }>;
+      }
+    >();
+
+    enrichedLinks.forEach(({ link }) => {
+      const title = (link.articleTitle || "").trim();
+      if (!title) return;
+      if (!map.has(title)) {
+        map.set(title, { title, links: [], nodes: [] });
+      }
+      map.get(title)!.links.push(link);
+    });
+
+    return Array.from(map.values())
+      .map((grp) => {
+        const roleMap = new Map<string, { cause: boolean; effect: boolean }>();
+        grp.links.forEach((l) => {
+          if (l.source) {
+            const s = l.source.trim();
+            const cur = roleMap.get(s) || { cause: false, effect: false };
+            cur.cause = true;
+            roleMap.set(s, cur);
+          }
+          if (l.target) {
+            const t = l.target.trim();
+            const cur = roleMap.get(t) || { cause: false, effect: false };
+            cur.effect = true;
+            roleMap.set(t, cur);
+          }
+        });
+        const nodesList = Array.from(roleMap.entries()).map(([label, r]) => ({
+          label,
+          role: (r.cause && r.effect ? "両方" : r.cause ? "原因" : "結果") as "原因" | "結果" | "両方"
+        }));
+        return { ...grp, nodes: nodesList };
+      })
+      .sort((a, b) => b.links.length - a.links.length || a.title.localeCompare(b.title, "ja"));
+  }, [enrichedLinks]);
+
+  const filteredArticleGroups = useMemo(() => {
+    const q = articlePickerSearch.trim().toLowerCase();
+    if (!q) return articleTrackGroups;
+    return articleTrackGroups.filter(
+      (g) =>
+        g.title.toLowerCase().includes(q) ||
+        g.nodes.some((n) => n.label.toLowerCase().includes(q))
+    );
+  }, [articleTrackGroups, articlePickerSearch]);
+
+  const selectedArticleGroup = useMemo(() => {
+    if (!pickedArticleTitle) return null;
+    const clean = pickedArticleTitle.trim().toLowerCase();
+    return (
+      articleTrackGroups.find((g) => g.title.trim().toLowerCase() === clean) ||
+      articleTrackGroups.find(
+        (g) =>
+          g.title.toLowerCase().includes(clean) || clean.includes(g.title.toLowerCase())
+      ) ||
+      null
+    );
+  }, [pickedArticleTitle, articleTrackGroups]);
+
+  // 6. Layout positions (Force-directed via D3 OR Radial ring) + Interactive Drag
   const [positions, setPositions] = useState<Map<string, { x: number; y: number }>>(new Map());
   const positionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
-  const nodesRef = useRef<GraphNodeDatum[]>([]);
-
   const SVG_W = 1100;
   const SVG_H = 720;
 
   useEffect(() => {
     const nodesCopy: GraphNodeDatum[] = graphData.nodes.map((n) => ({ ...n }));
-    const edgesCopy = graphData.edges.map((e) => ({
-      source: e.source,
-      target: e.target
-    }));
+    const edgesCopy = graphData.edges.map((e) => ({ source: e.source, target: e.target }));
 
     if (nodesCopy.length === 0) {
       positionsRef.current = new Map();
-      nodesRef.current = [];
       setPositions(new Map());
       return;
     }
@@ -359,34 +786,42 @@ export default function InteractiveCausalNetwork({
     if (layoutMode === "radial") {
       const cx = SVG_W / 2;
       const cy = SVG_H / 2;
-      const rBase = Math.max(200, Math.min(420, nodesCopy.length * 14));
+      const rBase = Math.max(190, Math.min(420, nodesCopy.length * 14));
       const nextMap = new Map<string, { x: number; y: number }>();
       nodesCopy.forEach((n, i) => {
+        if (isolateSubgraph && selectedNodeId && n.id === selectedNodeId) {
+          nextMap.set(n.id, { x: cx, y: cy });
+          return;
+        }
         const angle = (i / nodesCopy.length) * Math.PI * 2 - Math.PI / 2;
-        const ringFactor = 0.85 + 0.15 * Math.min(1, n.weight / 6);
+        const ringFactor =
+          isolateSubgraph && n.hopDepth !== null
+            ? 0.45 + 0.3 * Math.min(3, Math.abs(n.hopDepth))
+            : 0.85 + 0.15 * Math.min(1, n.weight / 6);
         const x = cx + rBase * ringFactor * Math.cos(angle);
         const y = cy + rBase * ringFactor * Math.sin(angle);
-        n.x = x;
-        n.y = y;
         nextMap.set(n.id, { x, y });
       });
       positionsRef.current = nextMap;
-      nodesRef.current = nodesCopy;
       setPositions(nextMap);
       return;
     }
 
-    // Force-directed layout (pre-settled synchronously so there is zero initial flicker)
     const count = nodesCopy.length;
     const linkDist = count > 40 ? 135 : count > 20 ? 155 : 175;
     const chargeStrength = count > 40 ? -420 : count > 20 ? -520 : -650;
 
-    // Seed initial circle to make force layout deterministic
     nodesCopy.forEach((n, i) => {
-      const a = (i / count) * Math.PI * 2;
-      const rad = 120 + (i % 3) * 60;
-      n.x = SVG_W / 2 + rad * Math.cos(a);
-      n.y = SVG_H / 2 + rad * Math.sin(a);
+      if (isolateSubgraph && n.hopDepth !== null) {
+        // Place left-to-right by hopDepth so upstream -> center -> downstream flows naturally!
+        n.x = SVG_W / 2 + n.hopDepth * 175;
+        n.y = SVG_H / 2 + ((i % 5) - 2) * 55;
+      } else {
+        const a = (i / count) * Math.PI * 2;
+        const rad = 120 + (i % 3) * 60;
+        n.x = SVG_W / 2 + rad * Math.cos(a);
+        n.y = SVG_H / 2 + rad * Math.sin(a);
+      }
     });
 
     const sim = d3
@@ -404,26 +839,32 @@ export default function InteractiveCausalNetwork({
       .force(
         "collide",
         d3.forceCollide<GraphNodeDatum>().radius((d) => Math.min(54, 34 + d.weight * 2.5)).iterations(2)
-      )
-      .force("x", d3.forceX(SVG_W / 2).strength(0.04))
-      .force("y", d3.forceY(SVG_H / 2).strength(0.04))
-      .stop();
+      );
 
-    const ticks = Math.min(260, Math.max(120, count * 4));
-    for (let i = 0; i < ticks; i++) {
-      sim.tick();
+    if (isolateSubgraph && selectedNodeId) {
+      sim.force(
+        "x",
+        d3.forceX<GraphNodeDatum>((d) => SVG_W / 2 + (d.hopDepth ?? 0) * 180).strength(0.35)
+      );
+      sim.force("y", d3.forceY(SVG_H / 2).strength(0.06));
+    } else {
+      sim.force("x", d3.forceX(SVG_W / 2).strength(0.04));
+      sim.force("y", d3.forceY(SVG_H / 2).strength(0.04));
     }
+
+    sim.stop();
+    const ticks = Math.min(260, Math.max(120, count * 4));
+    for (let i = 0; i < ticks; i++) sim.tick();
 
     const nextMap = new Map<string, { x: number; y: number }>();
     nodesCopy.forEach((n) => {
       nextMap.set(n.id, { x: n.x ?? SVG_W / 2, y: n.y ?? SVG_H / 2 });
     });
     positionsRef.current = nextMap;
-    nodesRef.current = nodesCopy;
     setPositions(nextMap);
-  }, [graphData, layoutMode]);
+  }, [graphData, layoutMode, isolateSubgraph, selectedNodeId]);
 
-  // 4. SVG Zoom & Pan via d3.zoom
+  // 7. SVG Zoom & Pan + Focus on Node
   const svgRef = useRef<SVGSVGElement>(null);
   const zoomLayerRef = useRef<SVGGElement>(null);
   const zoomBehaviorRef = useRef<d3.ZoomBehavior<SVGSVGElement, unknown> | null>(null);
@@ -465,6 +906,21 @@ export default function InteractiveCausalNetwork({
       .call(zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
   }, []);
 
+  const focusCameraOnNode = useCallback((nodeId: string) => {
+    const svgEl = svgRef.current;
+    const zoom = zoomBehaviorRef.current;
+    const pos = positionsRef.current.get(nodeId);
+    if (!svgEl || !zoom || !pos) return;
+
+    const scale = 1.15;
+    const tx = SVG_W / 2 - pos.x * scale;
+    const ty = SVG_H / 2 - pos.y * scale;
+    d3.select(svgEl)
+      .transition()
+      .duration(350)
+      .call(zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
+  }, []);
+
   useEffect(() => {
     const svgEl = svgRef.current;
     const layerEl = zoomLayerRef.current;
@@ -481,7 +937,6 @@ export default function InteractiveCausalNetwork({
     zoomBehaviorRef.current = zoom;
     const sel = d3.select(svgEl);
     sel.call(zoom);
-    // Double-click resets fit view
     sel.on("dblclick.zoom", null);
 
     return () => {
@@ -489,7 +944,6 @@ export default function InteractiveCausalNetwork({
     };
   }, []);
 
-  // Auto-fit when graph data or layout changes
   useEffect(() => {
     if (positions.size > 0) {
       const id = requestAnimationFrame(() => fitView());
@@ -504,7 +958,19 @@ export default function InteractiveCausalNetwork({
     d3.select(svgEl).transition().duration(200).call(zoom.scaleBy, factor);
   };
 
-  // Node dragging (pointer-based in SVG logical coordinates)
+  const handleJumpToNodeFromArticle = (nodeLabel: string) => {
+    const targetId = `n:${nodeLabel.trim()}`;
+    setSearchQuery("");
+    setSelectedChainSetId("all");
+    setActiveFolder("すべて");
+    setSelectedEdgeId(null);
+    setSelectedNodeId(targetId);
+    setIsolateSubgraph(true);
+    setIsArticlePickerOpen(false);
+    setTimeout(() => focusCameraOnNode(targetId), 120);
+  };
+
+  // Node dragging
   const dragStateRef = useRef<{
     nodeId: string;
     startClientX: number;
@@ -542,9 +1008,7 @@ export default function InteractiveCausalNetwork({
 
     const dxPx = e.clientX - drag.startClientX;
     const dyPx = e.clientY - drag.startClientY;
-    if (!drag.moved && Math.hypot(dxPx, dyPx) > 4) {
-      drag.moved = true;
-    }
+    if (!drag.moved && Math.hypot(dxPx, dyPx) > 4) drag.moved = true;
     if (!drag.moved) return;
 
     const nextX = drag.startNodeX + (dxPx * scaleToSvgX) / k;
@@ -556,18 +1020,21 @@ export default function InteractiveCausalNetwork({
     setPositions(nextMap);
   };
 
-  const handleSvgPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+  const handleSvgPointerUp = () => {
     const drag = dragStateRef.current;
     if (!drag) return;
     if (!drag.moved) {
-      // Treat as clean click on node
       setSelectedEdgeId(null);
-      setSelectedNodeId((prev) => (prev === drag.nodeId ? null : drag.nodeId));
+      setSelectedNodeId((prev) => {
+        const next = prev === drag.nodeId ? null : drag.nodeId;
+        if (!next) setIsolateSubgraph(false);
+        return next;
+      });
     }
     dragStateRef.current = null;
   };
 
-  // Focus highlighting
+  // Highlight state
   const activeNodeId = hoveredNodeId || selectedNodeId;
   const activeEdgeId = hoveredEdgeId || selectedEdgeId;
 
@@ -591,7 +1058,6 @@ export default function InteractiveCausalNetwork({
     [activeEdgeId, graphData.edges]
   );
 
-  // Selected inspector items
   const selectedNode = useMemo(
     () => (selectedNodeId ? graphData.nodes.find((n) => n.id === selectedNodeId) || null : null),
     [selectedNodeId, graphData.nodes]
@@ -601,122 +1067,436 @@ export default function InteractiveCausalNetwork({
     [selectedEdgeId, graphData.edges]
   );
 
+  const multiChainSets = useMemo(
+    () => connectedSets.filter((cs) => cs.edgeCount >= 2),
+    [connectedSets]
+  );
+
   return (
     <div className={`flex flex-col bg-[#090d12] border border-[var(--border2)] rounded-xl overflow-hidden ${heightClassName}`}>
-      {/* Toolbar */}
+      {/* Primary Toolbar */}
       {showToolbar && (
-        <div className="px-3.5 py-2.5 bg-[#161b22] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
-            {/* Search */}
-            <div className="relative flex-1 min-w-[160px] max-w-xs">
-              <Search className="w-3.5 h-3.5 text-[var(--muted)] absolute left-2.5 top-2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="ノード・理由・記事で絞り込み..."
-                className="w-full bg-[#0d1117] border border-[var(--border2)] rounded-md pl-8 pr-7 py-1 text-xs text-[var(--bright)] placeholder-[var(--muted)] focus:outline-none focus:border-emerald-500"
-              />
-              {searchQuery && (
+        <div className="px-3.5 py-2.5 bg-[#161b22] border-b border-[var(--border)] space-y-2 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
+              {/* Search */}
+              <div className="relative flex-1 min-w-[150px] max-w-[230px]">
+                <Search className="w-3.5 h-3.5 text-[var(--muted)] absolute left-2.5 top-2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="ノード・理由・記事で絞込..."
+                  className="w-full bg-[#0d1117] border border-[var(--border2)] rounded-md pl-8 pr-7 py-1 text-xs text-[var(--bright)] placeholder-[var(--muted)] focus:outline-none focus:border-emerald-500"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    className="absolute right-2 top-1.5 text-gray-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Folder Filter + Connected Chain Expansion Toggle */}
+              <div className="flex items-center gap-1 bg-[#0d1117] border border-[var(--border2)] rounded-md px-2 py-1 text-xs">
+                <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <select
+                  value={activeFolder}
+                  onChange={(e) => {
+                    setActiveFolder(e.target.value);
+                    setSelectedNodeId(null);
+                    setSelectedEdgeId(null);
+                    setIsolateSubgraph(false);
+                  }}
+                  className="bg-transparent text-xs text-[var(--bright)] outline-none cursor-pointer max-w-[140px]"
+                >
+                  <option value="すべて" className="bg-[#161b22]">
+                    全フォルダ ({enrichedLinks.length}件)
+                  </option>
+                  {folderOptions.map((fo) => (
+                    <option key={fo.name} value={fo.name} className="bg-[#161b22]">
+                      {fo.name} ({fo.count}件)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {activeFolder !== "すべて" && (
                 <button
                   type="button"
-                  onClick={() => setSearchQuery("")}
-                  className="absolute right-2 top-1.5 text-gray-400 hover:text-white cursor-pointer"
+                  onClick={() => setExpandFolderChains((prev) => !prev)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold border flex items-center gap-1 cursor-pointer transition-colors ${
+                    expandFolderChains
+                      ? "bg-amber-500/20 border-amber-400/50 text-amber-200"
+                      : "bg-[#21262d] border-[var(--border2)] text-gray-400 hover:text-white"
+                  }`}
+                  title="フォルダ外の因果リンクでも、つながっているものはセットとして一緒に表示します"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>つながりセット表示 {expandFolderChains ? "ON" : "OFF"}</span>
                 </button>
               )}
-            </div>
 
-            {/* Folder Filter */}
-            <div className="flex items-center gap-1 bg-[#0d1117] border border-[var(--border2)] rounded-md px-2 py-1 text-xs">
-              <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <select
-                value={activeFolder}
-                onChange={(e) => {
-                  setActiveFolder(e.target.value);
-                  setSelectedNodeId(null);
-                  setSelectedEdgeId(null);
-                }}
-                className="bg-transparent text-xs text-[var(--bright)] outline-none cursor-pointer max-w-[150px]"
-              >
-                <option value="すべて" className="bg-[#161b22]">
-                  全フォルダ ({enrichedLinks.length}件)
-                </option>
-                {folderOptions.map((fo) => (
-                  <option key={fo.name} value={fo.name} className="bg-[#161b22]">
-                    {fo.name} ({fo.count}件)
+              {/* Connected Sets / Long Chains Filter */}
+              <div className="flex items-center gap-1 bg-[#0d1117] border border-emerald-500/30 rounded-md px-2 py-1 text-xs">
+                <GitMerge className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <select
+                  value={selectedChainSetId}
+                  onChange={(e) => {
+                    setSelectedChainSetId(e.target.value);
+                    setSelectedNodeId(null);
+                    setSelectedEdgeId(null);
+                    setIsolateSubgraph(false);
+                  }}
+                  className="bg-transparent text-xs text-emerald-200 outline-none cursor-pointer max-w-[200px] font-semibold"
+                  title="つながっている因果リンクのセット（クラスター）別に表示"
+                >
+                  <option value="all" className="bg-[#161b22]">
+                    連鎖セット: すべて ({connectedSets.length}組)
                   </option>
-                ))}
-              </select>
-            </div>
+                  {multiChainSets.length > 0 && (
+                    <option value="multi-only" className="bg-[#161b22]">
+                      ★ 連なり(2本以上)のみ ({multiChainSets.length}組)
+                    </option>
+                  )}
+                  {multiChainSets.map((cs) => (
+                    <option key={cs.id} value={cs.id} className="bg-[#161b22]">
+                      セット#{cs.index}: {cs.topLabels.join("・")} ({cs.edgeCount}本 / 最大{cs.maxChainLength}段)
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            {/* Date Sort Toggle */}
-            <button
-              type="button"
-              onClick={() => setDateSortOrder(dateSortOrder === "desc" ? "asc" : "desc")}
-              className="px-2.5 py-1 bg-[#21262d] hover:bg-[#30363d] text-xs text-gray-200 rounded-md border border-[var(--border2)] transition-colors cursor-pointer font-medium flex items-center gap-1.5"
-              title="日付・期間の並び順を切替"
-            >
-              <Calendar className="w-3.5 h-3.5 text-emerald-400" />
-              <span>{dateSortOrder === "desc" ? "新しい順 ▼" : "古い順 ▲"}</span>
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {/* Layout Switch: Force vs Radial */}
-            <div className="flex bg-[#0d1117] p-0.5 rounded-md border border-[var(--border2)] text-[11px] font-bold">
+              {/* Article-to-Node Tracker Button */}
               <button
                 type="button"
-                onClick={() => setLayoutMode("force")}
-                className={`px-2 py-1 rounded flex items-center gap-1 cursor-pointer transition-colors ${
-                  layoutMode === "force"
-                    ? "bg-emerald-600 text-white"
-                    : "text-[var(--muted)] hover:text-white"
+                onClick={() => setIsArticlePickerOpen((prev) => !prev)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-bold border flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  isArticlePickerOpen
+                    ? "bg-blue-600 text-white border-blue-400"
+                    : "bg-blue-500/15 hover:bg-blue-500/25 border-blue-500/40 text-blue-300"
                 }`}
-                title="つながりから自動クラスタリング配置（ドラッグ移動可能）"
+                title="記事を選んで、その記事内の因果ノードをネットワーク図上で追跡します"
               >
-                <Network className="w-3 h-3" />
-                <span>力学ネットワーク</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setLayoutMode("radial")}
-                className={`px-2 py-1 rounded flex items-center gap-1 cursor-pointer transition-colors ${
-                  layoutMode === "radial"
-                    ? "bg-sky-600 text-white"
-                    : "text-[var(--muted)] hover:text-white"
-                }`}
-                title="全ノードを円形に俯瞰配置"
-              >
-                <Orbit className="w-3 h-3" />
-                <span>円形配置</span>
+                <FileText className="w-3.5 h-3.5" />
+                <span>記事からノード追跡</span>
               </button>
             </div>
 
-            {/* Edge labels toggle */}
-            <button
-              type="button"
-              onClick={() => setShowEdgeLabels((prev) => !prev)}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-bold border cursor-pointer transition-colors ${
-                showEdgeLabels
-                  ? "bg-purple-600/30 border-purple-400/50 text-purple-200"
-                  : "bg-[#21262d] border-[var(--border2)] text-gray-300 hover:text-white"
-              }`}
-              title="矢印上の理由ラベルを常時表示/非表示"
-            >
-              理由ラベル {showEdgeLabels ? "ON" : "OFF"}
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {/* Date Sort Toggle */}
+              <button
+                type="button"
+                onClick={() => setDateSortOrder(dateSortOrder === "desc" ? "asc" : "desc")}
+                className="px-2 py-1 bg-[#21262d] hover:bg-[#30363d] text-[11px] text-gray-200 rounded-md border border-[var(--border2)] transition-colors cursor-pointer font-medium flex items-center gap-1"
+                title="日付・期間の並び順を切替"
+              >
+                <Calendar className="w-3 h-3 text-emerald-400" />
+                <span>{dateSortOrder === "desc" ? "新しい順 ▼" : "古い順 ▲"}</span>
+              </button>
 
-            <span className="text-[10px] px-2 py-1 rounded bg-[#0d1117] border border-[var(--border2)] text-emerald-300 font-mono font-bold">
-              {graphData.nodes.length}ノード / {graphData.edges.length}リンク
-            </span>
+              {/* Layout Switch */}
+              <div className="flex bg-[#0d1117] p-0.5 rounded-md border border-[var(--border2)] text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setLayoutMode("force")}
+                  className={`px-2 py-1 rounded flex items-center gap-1 cursor-pointer transition-colors ${
+                    layoutMode === "force"
+                      ? "bg-emerald-600 text-white"
+                      : "text-[var(--muted)] hover:text-white"
+                  }`}
+                >
+                  <Network className="w-3 h-3" />
+                  <span>力学</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLayoutMode("radial")}
+                  className={`px-2 py-1 rounded flex items-center gap-1 cursor-pointer transition-colors ${
+                    layoutMode === "radial"
+                      ? "bg-sky-600 text-white"
+                      : "text-[var(--muted)] hover:text-white"
+                  }`}
+                >
+                  <Orbit className="w-3 h-3" />
+                  <span>円形</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowEdgeLabels((prev) => !prev)}
+                className={`px-2 py-1 rounded-md text-[11px] font-bold border cursor-pointer transition-colors ${
+                  showEdgeLabels
+                    ? "bg-purple-600/30 border-purple-400/50 text-purple-200"
+                    : "bg-[#21262d] border-[var(--border2)] text-gray-300 hover:text-white"
+                }`}
+              >
+                ラベル {showEdgeLabels ? "ON" : "OFF"}
+              </button>
+
+              <span className="text-[10px] px-2 py-1 rounded bg-[#0d1117] border border-[var(--border2)] text-emerald-300 font-mono font-bold">
+                {graphData.nodes.length}ノード / {graphData.edges.length}リンク
+              </span>
+            </div>
           </div>
+
+          {/* N-Hierarchy Depth Control Bar (Active when a node is selected) */}
+          {selectedNodeId && (
+            <div className="pt-2 border-t border-[var(--border2)] flex flex-wrap items-center justify-between gap-2 text-xs bg-emerald-950/20 -mx-3.5 px-3.5 py-2">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="font-bold text-emerald-300 flex items-center gap-1.5">
+                  <Target className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>起点ノード:</span>
+                  <span className="px-2 py-0.5 rounded bg-emerald-600/30 border border-emerald-400/40 text-white">
+                    {selectedNodeId.slice(2)}
+                  </span>
+                </span>
+
+                {/* Number Input for Hierarchy Depth */}
+                <div className="flex items-center gap-1.5 bg-[#0d1117] border border-emerald-500/40 rounded-md px-2 py-1">
+                  <Layers className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="text-[11px] text-gray-300 font-semibold">表示階層数:</span>
+                  <button
+                    type="button"
+                    onClick={() => setTraceDepth((d) => Math.max(1, d - 1))}
+                    className="w-5 h-5 rounded bg-[#21262d] hover:bg-[#30363d] text-white font-bold flex items-center justify-center cursor-pointer"
+                  >
+                    -
+                  </button>
+                  <input
+                    type="number"
+                    min={1}
+                    max={15}
+                    value={traceDepth}
+                    onChange={(e) => {
+                      const val = parseInt(e.target.value, 10);
+                      setTraceDepth(isNaN(val) ? 1 : Math.max(1, Math.min(15, val)));
+                    }}
+                    className="w-11 bg-[#161b22] border border-[var(--border2)] rounded text-center text-xs font-bold text-emerald-300 py-0.5 outline-none focus:border-emerald-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setTraceDepth((d) => Math.min(15, d + 1))}
+                    className="w-5 h-5 rounded bg-[#21262d] hover:bg-[#30363d] text-white font-bold flex items-center justify-center cursor-pointer"
+                  >
+                    +
+                  </button>
+                  <span className="text-[11px] text-gray-400">階層まで</span>
+                </div>
+
+                {/* Direction Filter */}
+                <div className="flex bg-[#0d1117] p-0.5 rounded-md border border-[var(--border2)] text-[11px] font-bold">
+                  {(
+                    [
+                      ["both", "双方向 (原因＋結果)"],
+                      ["downstream", "結果へ波及 (➔)"],
+                      ["upstream", "原因へ遡る (⬅)"]
+                    ] as const
+                  ).map(([dir, label]) => (
+                    <button
+                      key={dir}
+                      type="button"
+                      onClick={() => setTraceDirection(dir)}
+                      className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                        traceDirection === dir
+                          ? "bg-blue-600 text-white"
+                          : "text-[var(--muted)] hover:text-white"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsolateSubgraph((prev) => !prev)}
+                  className={`px-3 py-1 rounded-md text-[11px] font-bold border cursor-pointer transition-colors ${
+                    isolateSubgraph
+                      ? "bg-emerald-600 text-white border-emerald-400 shadow-sm"
+                      : "bg-[#21262d] text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/20"
+                  }`}
+                  title="選択ノードから指定階層数以内のつながりだけを抜き出して見やすく表示します"
+                >
+                  {isolateSubgraph
+                    ? `✔ ${traceDepth}階層のみ抽出表示中`
+                    : `🎯 ${traceDepth}階層だけ抽出表示`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedNodeId(null);
+                    setIsolateSubgraph(false);
+                  }}
+                  className="px-2 py-1 text-[11px] text-gray-400 hover:text-white cursor-pointer"
+                >
+                  選択解除
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Main SVG + Inspector */}
+      {/* Main SVG + Article Picker + Inspector */}
       <div className="flex-1 flex overflow-hidden relative min-h-0">
+        {/* Article-to-Node Choice Drawer Overlay */}
+        {isArticlePickerOpen && (
+          <div className="w-full sm:w-[390px] bg-[#161b22] border-r border-[var(--border)] flex flex-col z-30 shadow-2xl shrink-0">
+            <div className="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between bg-[#12161c]">
+              <div className="flex items-center gap-2 text-xs font-bold text-blue-300">
+                <FileText className="w-4 h-4 text-blue-400" />
+                <span>記事からネットワークノードを追跡</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsArticlePickerOpen(false)}
+                className="text-gray-400 hover:text-white p-1 rounded hover:bg-white/5 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {selectedArticleGroup ? (
+              <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPickedArticleTitle(null)}
+                    className="text-[11px] text-blue-400 hover:underline cursor-pointer"
+                  >
+                    ← 他の記事を選び直す
+                  </button>
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 font-bold">
+                    {selectedArticleGroup.links.length}件の因果リンク
+                  </span>
+                </div>
+
+                <div className="bg-[#0d1117] border border-[var(--border2)] rounded-lg p-3 space-y-1">
+                  <div className="text-[10px] text-[var(--muted)]">選択中の記事</div>
+                  <div className="font-bold text-white leading-snug">
+                    {selectedArticleGroup.title}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-[11px] font-bold text-emerald-300">
+                    どのノードからネットワーク図を追跡しますか？（選択肢）
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedArticleGroup.nodes.map((nodeOpt) => (
+                      <button
+                        key={nodeOpt.label}
+                        type="button"
+                        onClick={() => handleJumpToNodeFromArticle(nodeOpt.label)}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-950/50 hover:bg-emerald-600 border border-emerald-500/40 text-emerald-200 hover:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <span className="text-[9px] px-1 py-0.2 rounded bg-black/30 text-amber-300">
+                          {nodeOpt.role}
+                        </span>
+                        <span>{nodeOpt.label}</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-[var(--border2)]">
+                  <div className="text-[11px] font-bold text-[var(--bright)]">
+                    この記事に含まれる因果リンク一覧 ({selectedArticleGroup.links.length}件)
+                  </div>
+                  {selectedArticleGroup.links.map((l, idx) => (
+                    <div
+                      key={l.id || idx}
+                      className="bg-[#12161c] border border-[var(--border2)] rounded-lg p-2.5 space-y-1.5"
+                    >
+                      <div className="flex items-center gap-1.5 flex-wrap font-bold">
+                        <button
+                          type="button"
+                          onClick={() => handleJumpToNodeFromArticle(l.source)}
+                          className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 cursor-pointer"
+                          title="原因ノードへジャンプ"
+                        >
+                          {l.source}
+                        </button>
+                        <ArrowRight className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <button
+                          type="button"
+                          onClick={() => handleJumpToNodeFromArticle(l.target)}
+                          className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 cursor-pointer"
+                          title="結果ノードへジャンプ"
+                        >
+                          {l.target}
+                        </button>
+                      </div>
+                      {l.reason && <p className="text-[11px] text-gray-400">{l.reason}</p>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="flex-1 flex flex-col overflow-hidden">
+                <div className="p-3 border-b border-[var(--border2)]">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[var(--muted)] absolute left-2.5 top-2" />
+                    <input
+                      type="text"
+                      value={articlePickerSearch}
+                      onChange={(e) => setArticlePickerSearch(e.target.value)}
+                      placeholder="記事タイトルやキーワードで検索..."
+                      className="w-full bg-[#0d1117] border border-[var(--border2)] rounded-md pl-8 pr-3 py-1.5 text-xs text-[var(--bright)] placeholder-[var(--muted)]"
+                    />
+                  </div>
+                </div>
+                <div className="flex-1 overflow-y-auto p-3 space-y-2 text-xs">
+                  {filteredArticleGroups.length === 0 ? (
+                    <div className="text-center text-gray-500 py-8">
+                      該当する記事が見つかりません
+                    </div>
+                  ) : (
+                    filteredArticleGroups.map((grp) => (
+                      <button
+                        key={grp.title}
+                        type="button"
+                        onClick={() => setPickedArticleTitle(grp.title)}
+                        className="w-full text-left bg-[#12161c] hover:bg-[#1c2330] border border-[var(--border2)] hover:border-blue-500/50 rounded-lg p-3 space-y-1.5 cursor-pointer transition-colors"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-bold text-gray-100 line-clamp-2">{grp.title}</span>
+                          <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 font-bold">
+                            {grp.links.length}因果
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {grp.nodes.slice(0, 5).map((n) => (
+                            <span
+                              key={n.label}
+                              className="text-[10px] px-1.5 py-0.2 rounded bg-[#0d1117] border border-[var(--border2)] text-gray-300"
+                            >
+                              {n.label}
+                            </span>
+                          ))}
+                          {grp.nodes.length > 5 && (
+                            <span className="text-[10px] text-gray-500">
+                              +{grp.nodes.length - 5}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* SVG Interactive Canvas */}
         <div className="flex-1 relative overflow-hidden bg-[#090d12]">
           {graphData.nodes.length === 0 ? (
@@ -726,14 +1506,16 @@ export default function InteractiveCausalNetwork({
                 条件に一致する因果リンクがありません
               </div>
               <p className="text-xs text-gray-500">
-                検索条件やフォルダフィルターをリセットしてご確認ください。
+                検索条件やフォルダ・セット絞り込みをリセットしてご確認ください。
               </p>
-              {(activeFolder !== "すべて" || searchQuery) && (
+              {(activeFolder !== "すべて" || searchQuery || selectedChainSetId !== "all") && (
                 <button
                   type="button"
                   onClick={() => {
                     setActiveFolder("すべて");
+                    setSelectedChainSetId("all");
                     setSearchQuery("");
+                    setIsolateSubgraph(false);
                   }}
                   className="mt-2 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-md cursor-pointer"
                 >
@@ -752,6 +1534,7 @@ export default function InteractiveCausalNetwork({
                 if (e.target === e.currentTarget) {
                   setSelectedNodeId(null);
                   setSelectedEdgeId(null);
+                  setIsolateSubgraph(false);
                 }
               }}
             >
@@ -801,6 +1584,7 @@ export default function InteractiveCausalNetwork({
                 onClick={() => {
                   setSelectedNodeId(null);
                   setSelectedEdgeId(null);
+                  setIsolateSubgraph(false);
                 }}
               />
 
@@ -819,12 +1603,13 @@ export default function InteractiveCausalNetwork({
                   const isSel = selectedEdgeId === edge.id;
                   const isHov = hoveredEdgeId === edge.id;
                   const isConnNode = connectedToActiveNode.edgeIds.has(edge.id);
-                  const isHighlighted = isSel || isHov || isConnNode;
+                  const inTrace =
+                    selectedNodeId !== null && hierarchyInfo.includedEdgeKeys.has(edge.id);
+                  const isHighlighted = isSel || isHov || isConnNode || inTrace;
                   const isDimmed =
-                    (activeNodeId !== null && !isConnNode) ||
+                    (activeNodeId !== null && !isConnNode && !inTrace) ||
                     (activeEdgeId !== null && !isSel && !isHov);
 
-                  // Compute shortened start/end points on node perimeter so arrowheads sit cleanly at target edge
                   let pathD = "";
                   let labelX = (sPos.x + tPos.x) / 2;
                   let labelY = (sPos.y + tPos.y) / 2;
@@ -844,7 +1629,6 @@ export default function InteractiveCausalNetwork({
                     const dist = Math.hypot(dx, dy) || 1;
                     const ux = dx / dist;
                     const uy = dy / dist;
-                    // Perpendicular normal
                     const nx = -uy;
                     const ny = ux;
 
@@ -889,16 +1673,17 @@ export default function InteractiveCausalNetwork({
                       onClick={(e) => {
                         e.stopPropagation();
                         setSelectedNodeId(null);
+                        setIsolateSubgraph(false);
                         setSelectedEdgeId((prev) => (prev === edge.id ? null : edge.id));
                       }}
                     >
-                      {/* Wide transparent hit area for easy clicking */}
                       <path d={pathD} fill="none" stroke="transparent" strokeWidth={14} />
                       <path
                         d={pathD}
                         fill="none"
                         stroke={strokeColor}
                         strokeWidth={isHighlighted ? 2.6 : 1.5}
+                        strokeDasharray={!edge.inSelectedFolder && activeFolder !== "すべて" ? "4 3" : undefined}
                         strokeOpacity={isDimmed ? 0.14 : isHighlighted ? 0.95 : 0.55}
                         markerEnd={markerId}
                       />
@@ -946,13 +1731,13 @@ export default function InteractiveCausalNetwork({
                     activeEdgeObj !== null &&
                     (activeEdgeObj.source === node.id || activeEdgeObj.target === node.id);
                   const isNeighbor = connectedToActiveNode.nodeIds.has(node.id);
+                  const inTrace = selectedNodeId !== null && node.hopDepth !== null;
                   const isDimmed =
-                    (activeNodeId !== null && !isNeighbor) ||
+                    (activeNodeId !== null && !isNeighbor && !inTrace) ||
                     (activeEdgeObj !== null && !isEdgeEnd);
 
                   const radius = Math.min(34, 18 + node.weight * 2.2);
 
-                  // Role-based accent color: mostly cause -> amber, mostly effect -> emerald, hub -> blue
                   let fill = "#1e3a5f";
                   let stroke = "#58a6ff";
                   if (node.outDegree > node.inDegree * 1.4) {
@@ -961,6 +1746,11 @@ export default function InteractiveCausalNetwork({
                   } else if (node.inDegree > node.outDegree * 1.4) {
                     fill = "#064e3b";
                     stroke = "#34d399";
+                  }
+
+                  if (!node.inSelectedFolder && activeFolder !== "すべて") {
+                    fill = "#241e38";
+                    stroke = "#a78bfa";
                   }
 
                   if (isSel || isHov) {
@@ -976,7 +1766,7 @@ export default function InteractiveCausalNetwork({
                       key={node.id}
                       transform={`translate(${pos.x}, ${pos.y})`}
                       className="cursor-pointer"
-                      opacity={isDimmed ? 0.18 : 1}
+                      opacity={isDimmed ? 0.16 : 1}
                       onPointerDown={(e) => handleNodePointerDown(e, node.id)}
                       onPointerEnter={() => setHoveredNodeId(node.id)}
                       onPointerLeave={() =>
@@ -988,7 +1778,7 @@ export default function InteractiveCausalNetwork({
                           r={radius + 6}
                           fill="none"
                           stroke="#34d399"
-                          strokeOpacity={0.45}
+                          strokeOpacity={0.5}
                           strokeWidth={3}
                         />
                       )}
@@ -997,7 +1787,43 @@ export default function InteractiveCausalNetwork({
                         fill={fill}
                         stroke={stroke}
                         strokeWidth={isSel || isHov ? 2.8 : 1.8}
+                        strokeDasharray={!node.inSelectedFolder && activeFolder !== "すべて" ? "4 2" : undefined}
                       />
+
+                      {/* Hop Depth Badge when tracing */}
+                      {selectedNodeId !== null && node.hopDepth !== null && (
+                        <g transform={`translate(${-radius * 0.72}, ${-radius * 0.72})`}>
+                          <rect
+                            x={-13}
+                            y={-8}
+                            width={26}
+                            height={16}
+                            rx={6}
+                            fill={
+                              node.hopDepth === 0
+                                ? "#10b981"
+                                : node.hopDepth > 0
+                                ? "#0ea5e9"
+                                : "#f59e0b"
+                            }
+                          />
+                          <text
+                            x={0}
+                            y={3}
+                            fill="#090d12"
+                            fontSize={8.5}
+                            fontWeight="bold"
+                            textAnchor="middle"
+                          >
+                            {node.hopDepth === 0
+                              ? "起点"
+                              : node.hopDepth > 0
+                              ? `+${node.hopDepth}段`
+                              : `${node.hopDepth}段`}
+                          </text>
+                        </g>
+                      )}
+
                       {/* Degree badge */}
                       {node.weight > 1 && (
                         <g transform={`translate(${radius * 0.72}, ${-radius * 0.72})`}>
@@ -1014,7 +1840,7 @@ export default function InteractiveCausalNetwork({
                           </text>
                         </g>
                       )}
-                      {/* Label underneath/centered cleanly */}
+
                       <rect
                         x={-(displayLabel.length * 5.2 + 8)}
                         y={radius + 4}
@@ -1022,7 +1848,7 @@ export default function InteractiveCausalNetwork({
                         height={18}
                         rx={4}
                         fill="#0d1117"
-                        fillOpacity={0.85}
+                        fillOpacity={0.88}
                         stroke={isSel || isHov ? "#34d399" : "#30363d"}
                         strokeWidth={0.8}
                       />
@@ -1073,7 +1899,7 @@ export default function InteractiveCausalNetwork({
           </div>
 
           {/* Floating Legend */}
-          <div className="absolute bottom-3 left-3 bg-[#161b22]/90 border border-[var(--border)] rounded-xl px-3 py-2 text-[10px] text-[var(--subtle)] shadow-xl pointer-events-none space-y-1 max-w-xs">
+          <div className="absolute bottom-3 left-3 bg-[#161b22]/90 border border-[var(--border)] rounded-xl px-3 py-2 text-[10px] text-[var(--subtle)] shadow-xl pointer-events-none space-y-1 max-w-sm">
             <div className="flex flex-wrap items-center gap-2.5">
               <span className="flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-full bg-[#3b2809] border border-amber-400"></span>
@@ -1087,16 +1913,22 @@ export default function InteractiveCausalNetwork({
                 <span className="w-2.5 h-2.5 rounded-full bg-[#064e3b] border border-emerald-400"></span>
                 <span>結果中心</span>
               </span>
+              {activeFolder !== "すべて" && expandFolderChains && (
+                <span className="flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#241e38] border border-purple-400 border-dashed"></span>
+                  <span>フォルダ外連鎖</span>
+                </span>
+              )}
             </div>
             <div className="text-[9.5px] text-gray-400">
-              ドラッグでノード移動・ホイールで拡縮・クリックで詳細表示
+              ノード選択で階層数入力・抽出表示が可能 / ドラッグ移動・ホイール拡縮
             </div>
           </div>
         </div>
 
         {/* Detail Inspector Sidebar */}
         {(selectedNode || selectedEdge) && (
-          <div className="w-full sm:w-[370px] bg-[#161b22] border-l border-[var(--border)] flex flex-col z-20 shadow-2xl shrink-0">
+          <div className="w-full sm:w-[380px] bg-[#161b22] border-l border-[var(--border)] flex flex-col z-20 shadow-2xl shrink-0">
             <div className="px-4 py-3 border-b border-[var(--border)] flex justify-between items-center bg-[#12161c] shrink-0">
               <span className="text-xs font-bold text-[var(--bright)] flex items-center gap-1.5">
                 <Sparkles className="w-4 h-4 text-emerald-400" />
@@ -1107,6 +1939,7 @@ export default function InteractiveCausalNetwork({
                 onClick={() => {
                   setSelectedNodeId(null);
                   setSelectedEdgeId(null);
+                  setIsolateSubgraph(false);
                 }}
                 className="text-[var(--muted)] hover:text-white p-1 rounded-lg hover:bg-white/5 cursor-pointer"
               >
@@ -1135,6 +1968,37 @@ export default function InteractiveCausalNetwork({
                         </span>
                       </div>
                     </div>
+
+                    {/* Multi-hop Chain Paths */}
+                    {(hierarchyInfo.downstreamPaths.length > 0 ||
+                      hierarchyInfo.upstreamPaths.length > 0) && (
+                      <div className="bg-[#12161c] p-3 rounded-xl border border-emerald-500/30 space-y-2">
+                        <div className="text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
+                          <GitMerge className="w-3.5 h-3.5" />
+                          <span>辿れる連鎖パス（最大 {traceDepth} 階層）</span>
+                        </div>
+                        <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                          {hierarchyInfo.downstreamPaths.map((p, i) => (
+                            <div
+                              key={`dp-${i}`}
+                              className="text-[11px] text-gray-200 bg-[#0d1117] px-2 py-1.5 rounded border border-[var(--border2)] leading-relaxed"
+                            >
+                              <span className="text-[9px] text-sky-400 font-bold mr-1">波及</span>
+                              {p.join(" ➔ ")}
+                            </div>
+                          ))}
+                          {hierarchyInfo.upstreamPaths.map((p, i) => (
+                            <div
+                              key={`up-${i}`}
+                              className="text-[11px] text-gray-200 bg-[#0d1117] px-2 py-1.5 rounded border border-[var(--border2)] leading-relaxed"
+                            >
+                              <span className="text-[9px] text-amber-400 font-bold mr-1">遡及</span>
+                              {p.join(" ➔ ")}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-2 gap-2">
                       <div className="bg-[#12161c] p-2.5 rounded-lg border border-[var(--border2)]">
@@ -1294,16 +2158,31 @@ export default function InteractiveCausalNetwork({
                       <div className="text-blue-300 font-semibold break-words">
                         {link.articleTitle || "（外部AIインポート / 手動登録）"}
                       </div>
-                      {onInspectArticle && (
-                        <button
-                          type="button"
-                          onClick={() => onInspectArticle(link)}
-                          className="w-full py-1.5 px-3 bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-blue-200 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                        >
-                          <FileText className="w-3.5 h-3.5" />
-                          <span>記事本文・要約を確認する</span>
-                        </button>
-                      )}
+                      <div className="flex flex-wrap gap-1.5">
+                        {link.articleTitle && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPickedArticleTitle(link.articleTitle);
+                              setIsArticlePickerOpen(true);
+                            }}
+                            className="flex-1 py-1.5 px-2.5 bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-200 rounded-md text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <GitMerge className="w-3.5 h-3.5" />
+                            <span>この記事の他ノードを見る</span>
+                          </button>
+                        )}
+                        {onInspectArticle && (
+                          <button
+                            type="button"
+                            onClick={() => onInspectArticle(link)}
+                            className="flex-1 py-1.5 px-2.5 bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-blue-200 rounded-md text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            <span>記事本文を確認</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {link.detailedInference && (

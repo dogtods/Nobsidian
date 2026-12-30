@@ -57,7 +57,8 @@ import {
   Eye,
   Edit3,
   Trash2,
-  AlertCircle
+  AlertCircle,
+  Network
 } from "lucide-react";
 
 import { Note, FolderRelation } from "./types";
@@ -116,7 +117,7 @@ import ArticleExportModal from "./components/ArticleExportModal";
 import DeepDiveModal from "./components/DeepDiveModal";
 import CausalMapModal from "./components/CausalMapModal";
 import DashboardIntelligenceCards from "./components/DashboardIntelligenceCards";
-import { CausalLink } from "./utils/causalDiffUtils";
+import { CausalLink, DUMMY_CAUSAL_LINKS, migrateLinks } from "./utils/causalDiffUtils";
 import { MermaidViewer } from "./components/MermaidViewer";
 
 const DEFAULT_API_URL = "";
@@ -610,6 +611,16 @@ export default function App() {
   const [causalFocusTitle, setCausalFocusTitle] = useState<string | null>(null);
   const [causalInitialTab, setCausalInitialTab] = useState<"all-weeks" | "network" | "external" | "lag">("all-weeks");
   const [dashboardCausalMapLinks, setDashboardCausalMapLinks] = useState<CausalLink[] | null>(null);
+  const [causalMapFocusNode, setCausalMapFocusNode] = useState<string | null>(null);
+  const [causalMapTraceDepth, setCausalMapTraceDepth] = useState<number>(2);
+  const [articleTraceDepthInput, setArticleTraceDepthInput] = useState<number>(2);
+  const [articleCausalTraceModal, setArticleCausalTraceModal] = useState<{
+    note: Note;
+    allLinks: CausalLink[];
+    matchedLinks: CausalLink[];
+    isFallbackMatch: boolean;
+    nodeChoices: Array<{ label: string; role: "原因" | "結果" | "両方" }>;
+  } | null>(null);
   const [isStreamOpen, setIsStreamOpen] = useState(false);
   const [isBubbleOpen, setIsBubbleOpen] = useState(false);
   const [isGraphOpen, setIsGraphOpen] = useState(false);
@@ -9120,6 +9131,75 @@ ${notesText}`;
                       <span className="portrait:hidden">因果リンク</span>
                     </button>
 
+                    {activeNote && (
+                      <button
+                        onClick={() => {
+                          let allLinks: CausalLink[] = [];
+                          try {
+                            const saved = localStorage.getItem("cn_causal_links_cache");
+                            if (saved) {
+                              const parsed = JSON.parse(saved);
+                              if (Array.isArray(parsed) && parsed.length > 0) allLinks = migrateLinks(parsed);
+                            }
+                          } catch {}
+                          if (allLinks.length === 0) allLinks = DUMMY_CAUSAL_LINKS;
+
+                          const normTitle = (activeNote.title || "").trim().toLowerCase();
+                          let matchedLinks = allLinks.filter((l) => {
+                            if (l.articleId && String(l.articleId) === String(activeNote.id)) return true;
+                            const lt = (l.articleTitle || "").trim().toLowerCase();
+                            if (!lt || !normTitle) return false;
+                            return lt === normTitle || lt.includes(normTitle) || normTitle.includes(lt);
+                          });
+
+                          let isFallbackMatch = false;
+                          if (matchedLinks.length === 0) {
+                            const bodyText = `${activeNote.title || ""}\n${activeNote.keywords || ""}\n${activeNote.content || ""}`.toLowerCase();
+                            matchedLinks = allLinks.filter(
+                              (l) =>
+                                (l.source && bodyText.includes(l.source.toLowerCase())) ||
+                                (l.target && bodyText.includes(l.target.toLowerCase()))
+                            );
+                            isFallbackMatch = matchedLinks.length > 0;
+                          }
+
+                          const roleMap = new Map<string, { cause: boolean; effect: boolean }>();
+                          matchedLinks.forEach((l) => {
+                            if (l.source) {
+                              const s = l.source.trim();
+                              const cur = roleMap.get(s) || { cause: false, effect: false };
+                              cur.cause = true;
+                              roleMap.set(s, cur);
+                            }
+                            if (l.target) {
+                              const t = l.target.trim();
+                              const cur = roleMap.get(t) || { cause: false, effect: false };
+                              cur.effect = true;
+                              roleMap.set(t, cur);
+                            }
+                          });
+
+                          const nodeChoices = Array.from(roleMap.entries()).map(([label, r]) => ({
+                            label,
+                            role: (r.cause && r.effect ? "両方" : r.cause ? "原因" : "結果") as "原因" | "結果" | "両方"
+                          }));
+
+                          setArticleCausalTraceModal({
+                            note: activeNote,
+                            allLinks,
+                            matchedLinks,
+                            isFallbackMatch,
+                            nodeChoices
+                          });
+                        }}
+                        className="p-1 px-1.5 text-xs text-emerald-300 hover:text-white hover:bg-emerald-900/40 font-medium rounded cursor-pointer flex items-center gap-0.5 portrait:gap-0 transition-all"
+                        title={`この記事（${activeNote.title}）の因果ノードを選択してネットワーク図へ移動`}
+                      >
+                        <Network className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span className="portrait:hidden">ノード追跡</span>
+                      </button>
+                    )}
+
                     <button
                       onClick={() => setIsStreamOpen(true)}
                       className="p-1 px-1.5 text-xs text-[var(--subtle)] hover:text-white hover:bg-[var(--border)] font-medium rounded cursor-pointer flex items-center gap-0.5 portrait:gap-0 transition-all"
@@ -10488,9 +10568,15 @@ ${notesText}`;
       {dashboardCausalMapLinks !== null && (
         <CausalMapModal
           isOpen={dashboardCausalMapLinks !== null}
-          onClose={() => setDashboardCausalMapLinks(null)}
+          onClose={() => {
+            setDashboardCausalMapLinks(null);
+            setCausalMapFocusNode(null);
+          }}
           links={dashboardCausalMapLinks}
           notes={notes}
+          initialViewMode="network"
+          initialFocusNodeLabel={causalMapFocusNode}
+          initialTraceDepth={causalMapTraceDepth}
           onInspectArticle={(link) => {
             const found =
               (link.articleId && notes.find((n) => String(n.id) === String(link.articleId))) ||
@@ -10498,6 +10584,7 @@ ${notesText}`;
                 notes.find((n) => n.title && n.title.trim().toLowerCase() === link.articleTitle.trim().toLowerCase()));
             if (found) {
               setDashboardCausalMapLinks(null);
+              setCausalMapFocusNode(null);
               setActiveId(found.id);
               setMode("preview");
             } else {
@@ -10505,6 +10592,197 @@ ${notesText}`;
             }
           }}
         />
+      )}
+
+      {/* 記事からネットワークノード選択モーダル */}
+      {articleCausalTraceModal && (
+        <div
+          className="fixed inset-0 z-[1250] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setArticleCausalTraceModal(null);
+          }}
+        >
+          <div className="bg-[#161b22] border border-[var(--border)] rounded-2xl w-full max-w-xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden text-[var(--text)]">
+            <div className="px-5 py-3.5 bg-[#0d1117] border-b border-[var(--border)] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <Network className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="text-sm font-bold text-white truncate">
+                  記事から因果ネットワーク図のノードを追跡
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setArticleCausalTraceModal(null)}
+                className="text-gray-400 hover:text-white p-1 rounded hover:bg-white/5 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              <div className="bg-[#0d1117] border border-[var(--border2)] rounded-xl p-3 space-y-1">
+                <div className="text-[10px] text-[var(--muted)]">対象の記事</div>
+                <div className="font-bold text-white text-sm leading-snug">
+                  {articleCausalTraceModal.note.title}
+                </div>
+                {articleCausalTraceModal.isFallbackMatch && (
+                  <div className="text-[10.5px] text-amber-300 pt-1">
+                    ※ この記事タイトルでの直接抽出リンクがないため、本文・キーワードに登場する因果ノードを候補表示しています。
+                  </div>
+                )}
+              </div>
+
+              {articleCausalTraceModal.matchedLinks.length === 0 ? (
+                <div className="bg-[#0d1117] border border-amber-500/30 rounded-xl p-4 text-center space-y-3">
+                  <div className="text-amber-300 font-bold">
+                    この記事に関連づく因果リンクがまだ見つかりませんでした
+                  </div>
+                  <p className="text-[11px] text-gray-400">
+                    因果リンク抽出を実行すると、この記事から原因・結果のノードが登録され、ここから直接追跡できるようになります。
+                  </p>
+                  <div className="flex justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setArticleCausalTraceModal(null);
+                        setCausalFocusTitle(articleCausalTraceModal.note.title);
+                        setCausalInitialTab("external");
+                        setIsCausalModalOpen(true);
+                      }}
+                      className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white font-bold rounded-lg cursor-pointer"
+                    >
+                      因果リンクを抽出する
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const all = articleCausalTraceModal.allLinks;
+                        setArticleCausalTraceModal(null);
+                        setCausalMapFocusNode(null);
+                        setDashboardCausalMapLinks(all);
+                      }}
+                      className="px-3.5 py-1.5 bg-[#21262d] hover:bg-[#30363d] text-gray-200 font-bold rounded-lg border border-[var(--border2)] cursor-pointer"
+                    >
+                      全体のネットワーク図を開く
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {/* 表示階層数入力 */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0d1117] border border-emerald-500/30 rounded-xl p-3">
+                    <span className="font-bold text-emerald-300">
+                      選択ノードからの表示階層数:
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setArticleTraceDepthInput((d) => Math.max(1, d - 1))}
+                        className="w-6 h-6 rounded bg-[#21262d] hover:bg-[#30363d] text-white font-bold cursor-pointer"
+                      >
+                        -
+                      </button>
+                      <input
+                        type="number"
+                        min={1}
+                        max={15}
+                        value={articleTraceDepthInput}
+                        onChange={(e) => {
+                          const v = parseInt(e.target.value, 10);
+                          setArticleTraceDepthInput(isNaN(v) ? 1 : Math.max(1, Math.min(15, v)));
+                        }}
+                        className="w-12 bg-[#161b22] border border-[var(--border2)] rounded text-center text-xs font-bold text-emerald-300 py-1"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setArticleTraceDepthInput((d) => Math.min(15, d + 1))}
+                        className="w-6 h-6 rounded bg-[#21262d] hover:bg-[#30363d] text-white font-bold cursor-pointer"
+                      >
+                        +
+                      </button>
+                      <span className="text-gray-400">階層まで</span>
+                    </div>
+                  </div>
+
+                  {/* 選択肢: ノード一覧 */}
+                  <div className="space-y-2">
+                    <div className="font-bold text-[var(--bright)]">
+                      追跡したいノードを選択してください（{articleCausalTraceModal.nodeChoices.length}個の候補）:
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {articleCausalTraceModal.nodeChoices.map((nc) => (
+                        <button
+                          key={nc.label}
+                          type="button"
+                          onClick={() => {
+                            const all = articleCausalTraceModal.allLinks;
+                            setCausalMapFocusNode(nc.label);
+                            setCausalMapTraceDepth(articleTraceDepthInput);
+                            setArticleCausalTraceModal(null);
+                            setDashboardCausalMapLinks(all);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-950/50 hover:bg-emerald-600 border border-emerald-500/40 text-emerald-200 hover:text-white font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <span className="text-[9px] px-1.5 py-0.2 rounded bg-black/30 text-amber-300">
+                            {nc.role}
+                          </span>
+                          <span>{nc.label}</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* この記事内の因果リンク詳細 */}
+                  <div className="space-y-2 pt-2 border-t border-[var(--border2)]">
+                    <div className="font-bold text-gray-300">
+                      この記事に関連する因果リンク（{articleCausalTraceModal.matchedLinks.length}件）:
+                    </div>
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                      {articleCausalTraceModal.matchedLinks.map((ml, idx) => (
+                        <div
+                          key={ml.id || idx}
+                          className="p-2.5 bg-[#0d1117] border border-[var(--border2)] rounded-lg space-y-1"
+                        >
+                          <div className="flex items-center gap-1.5 flex-wrap font-bold">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const all = articleCausalTraceModal.allLinks;
+                                setCausalMapFocusNode(ml.source);
+                                setCausalMapTraceDepth(articleTraceDepthInput);
+                                setArticleCausalTraceModal(null);
+                                setDashboardCausalMapLinks(all);
+                              }}
+                              className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 cursor-pointer"
+                            >
+                              {ml.source}
+                            </button>
+                            <ArrowRight className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const all = articleCausalTraceModal.allLinks;
+                                setCausalMapFocusNode(ml.target);
+                                setCausalMapTraceDepth(articleTraceDepthInput);
+                                setArticleCausalTraceModal(null);
+                                setDashboardCausalMapLinks(all);
+                              }}
+                              className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 cursor-pointer"
+                            >
+                              {ml.target}
+                            </button>
+                          </div>
+                          {ml.reason && <p className="text-[11px] text-gray-400">{ml.reason}</p>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {isStreamOpen && (
