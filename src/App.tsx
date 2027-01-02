@@ -5065,7 +5065,8 @@ ${notesText}`;
 
   // Group notes dynamically based on categorized Folder tags (Hierarchical: Major Category -> Minor Category -> Notes)
   const categorizedData = useMemo(() => {
-    const query = searchQuery.toLowerCase().trim();
+    const queryRaw = searchQuery.toLowerCase().trim();
+    const queryTerms = queryRaw ? queryRaw.split(/[\s\u3000]+/).filter(Boolean) : [];
     const startYMD = filterStartDate.trim();
     const endYMD = filterEndDate.trim();
     const folderOf = (n: Note) => (folderColumnSource === "N" ? getFolderFromColumnN(n) : getFolderFromKeywords(n.keywords));
@@ -5089,14 +5090,21 @@ ${notesText}`;
       const folderName = folderOf(n);
       const parsed = parseCategory(folderName);
 
-      if (query) {
-        const matched =
-          n.title.toLowerCase().includes(query) ||
-          n.content.toLowerCase().includes(query) ||
-          folderName.toLowerCase().includes(query) ||
-          parsed.major.toLowerCase().includes(query) ||
-          parsed.minor.toLowerCase().includes(query);
-        if (!matched) continue;
+      if (queryTerms.length > 0) {
+        const titleLower = n.title.toLowerCase();
+        const contentLower = n.content.toLowerCase();
+        const folderLower = folderName.toLowerCase();
+        const majorLower = parsed.major.toLowerCase();
+        const minorLower = parsed.minor.toLowerCase();
+        const allMatched = queryTerms.every(
+          (term) =>
+            titleLower.includes(term) ||
+            contentLower.includes(term) ||
+            folderLower.includes(term) ||
+            majorLower.includes(term) ||
+            minorLower.includes(term)
+        );
+        if (!allMatched) continue;
       }
 
       if (!groups[folderName]) groups[folderName] = [];
@@ -7883,7 +7891,8 @@ ${notesText}`;
         <div className="p-3 border-b border-[var(--border)] flex gap-2">
           <input
             className="flex-1 p-2 bg-[var(--bg)] border border-[var(--border)] rounded-md text-xs placeholder:text-[var(--muted)] text-[var(--text)] outline-none focus:border-blue-500/50"
-            placeholder="ノートを検索..."
+            placeholder="ノートを検索（スペース区切りで複数可）..."
+            title="半角・全角スペースで区切ると、複数単語をすべて含むノートをAND検索します"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
