@@ -533,6 +533,13 @@ export default function App() {
   const sessionRef = useRef<number>(0);
   const [ttsSelectionPopup, setTtsSelectionPopup] = useState<{ top: number; left: number; text: string } | null>(null);
   const [isTtsMenuOpen, setIsTtsMenuOpen] = useState(false);
+  const [ttsContinuousExtracted, setTtsContinuousExtracted] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("cn_tts_continuous_extracted") === "true";
+    } catch {
+      return false;
+    }
+  });
 
   // Bookmarks State with scroll position & line focus
   interface BookmarkItem {
@@ -6067,7 +6074,66 @@ ${notesText}`;
     toast(`読み上げ速度: ${next}x に変更しました ✦`);
   };
 
+  const extractedNotesFlat = useMemo(() => {
+    const list: Note[] = [];
+    for (const majorName of categorizedData.sortedMajors) {
+      const mg = categorizedData.majorGroups[majorName];
+      if (!mg) continue;
+      for (const sub of mg.subcategories) {
+        list.push(...sub.notes);
+      }
+      if (mg.directNotes.length > 0) {
+        list.push(...mg.directNotes);
+      }
+    }
+    return list;
+  }, [categorizedData]);
+
+  // 抽出された全記事（検索・日付・深掘り評価フィルタ反映済み）をフォルダを跨いで連続音声出力
+  const startTtsExtractedArticles = (fromActiveNote = false) => {
+    if (extractedNotesFlat.length === 0) {
+      toast("現在抽出されている記事がありません");
+      return;
+    }
+
+    let queue = extractedNotesFlat;
+    if (fromActiveNote && activeId) {
+      const idx = extractedNotesFlat.findIndex(n => n.id === activeId);
+      if (idx !== -1) {
+        queue = extractedNotesFlat.slice(idx);
+      }
+    }
+
+    if (queue.length === 0) return;
+
+    const wasPlaying = isTtsPlayingRef.current;
+    if (wasPlaying) {
+      stopTts();
+    }
+
+    startAudioKeepAlive(queue[0]);
+
+    if (wasPlaying) {
+      setTimeout(() => {
+        isTtsPlayingRef.current = true;
+        setTtsQueue(queue);
+        setIsTtsPlaying(true);
+      }, 120);
+    } else {
+      isTtsPlayingRef.current = true;
+      setTtsQueue(queue);
+      setIsTtsPlaying(true);
+    }
+
+    toast(`抽出した記事 ${queue.length}件 の連続音声出力を開始します ✦`);
+  };
+
   const startTtsFromCurrent = () => {
+    if (ttsContinuousExtracted) {
+      startTtsExtractedArticles(true);
+      return;
+    }
+
     const active = getActiveNote();
     if (!active) return;
     
@@ -8826,7 +8892,13 @@ ${notesText}`;
                       className={`p-1 px-2 portrait:px-1.5 text-xs font-medium rounded-l cursor-pointer flex items-center gap-1 portrait:gap-0 transition-all ${
                         isTtsPlaying ? "text-red-400 bg-red-900/30" : "text-[var(--subtle)] hover:text-white hover:bg-[var(--border)]"
                       }`}
-                      title={isTtsPlaying ? "読み上げを停止" : "画面消灯・バックグラウンド再生対応：記事を連続で読み上げます"}
+                      title={
+                        isTtsPlaying
+                          ? "読み上げを停止"
+                          : ttsContinuousExtracted
+                          ? `抽出した記事（${extractedNotesFlat.length}件）を連続で音声出力します`
+                          : "画面消灯・バックグラウンド再生対応：記事を連続で読み上げます"
+                      }
                     >
                       {isTtsLoading ? (
                         <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--blue)] shrink-0" />
@@ -8866,7 +8938,11 @@ ${notesText}`;
                             <Play className="w-3.5 h-3.5 text-green-400 shrink-0" />
                             <div>
                               <div className="font-semibold">最初から連続読み上げ</div>
-                              <div className="text-[10px] text-[var(--subtle)]">記事先頭からフォルダ末尾まで（約{formatDurationString(folderTtsInfo.seconds)}）</div>
+                              <div className="text-[10px] text-[var(--subtle)]">
+                                {ttsContinuousExtracted
+                                  ? `抽出した記事（全${extractedNotesFlat.length}件）を連続再生`
+                                  : `記事先頭からフォルダ末尾まで（約${formatDurationString(folderTtsInfo.seconds)}）`}
+                              </div>
                             </div>
                           </button>
                           <button
@@ -10989,6 +11065,7 @@ ${notesText}`;
         onClose={() => {
           setIsSettingsOpen(false);
           setShowTtsDebugLog(localStorage.getItem("cn_show_tts_log") === "true");
+          setTtsContinuousExtracted(localStorage.getItem("cn_tts_continuous_extracted") === "true");
         }}
         onPromptOpen={() => {
           setIsSettingsOpen(false);
